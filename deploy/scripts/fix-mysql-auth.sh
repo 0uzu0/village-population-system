@@ -82,10 +82,38 @@ echo "数据库   : $MYSQL_DATABASE"
 echo "应用账号 : $MYSQL_USER"
 echo
 
+MYSQL_CID="$("${DC[@]}" ps -q mysql 2>/dev/null || true)"
+MYSQL_RUNNING=false
+if [ -n "$MYSQL_CID" ] && [ "$(docker inspect -f '{{.State.Running}}' "$MYSQL_CID" 2>/dev/null || echo false)" = "true" ]; then
+  MYSQL_RUNNING=true
+fi
+
+if [ "$MYSQL_RUNNING" != "true" ]; then
+  echo "MySQL 容器未运行，先启动 MySQL：${DC[*]} up -d mysql"
+  "${DC[@]}" up -d mysql
+  echo "等待 MySQL 就绪（最多 120 秒）..."
+  MYSQL_READY=false
+  for _ in $(seq 1 60); do
+    if "${DC[@]}" exec -T -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql \
+      mysqladmin ping -uroot --silent >/dev/null 2>&1; then
+      MYSQL_READY=true
+      break
+    fi
+    sleep 2
+  done
+  if [ "$MYSQL_READY" != "true" ]; then
+    echo "✗ MySQL 启动后仍未就绪，请检查日志："
+    echo "  ${DC[*]} logs --tail=100 mysql"
+    exit 1
+  fi
+  echo "✓ MySQL 已就绪"
+  echo
+fi
+
 echo "== 1) 后端容器实际读到的 DB 配置（密码只显示长度）=="
 "${DC[@]}" exec -T backend \
   sh -c 'echo "DB_HOST=$DB_HOST DB_PORT=$DB_PORT DB_NAME=$DB_NAME DB_USER=$DB_USER DB_PASSWORD_LEN=${#DB_PASSWORD}"' \
-  || echo "（后端容器未就绪，跳过）"
+  || echo "（后端容器未运行，跳过；第 5 步会尝试启动后端）"
 echo
 
 echo "== 2) MySQL 中已存在的同名账号（为空说明首次初始化未生效）=="
@@ -121,7 +149,10 @@ else
 fi
 echo
 
-echo "== 5) 重启后端使新连接生效 =="
+echo "== 5) 启动后端使新连接生效 =="
+if ! "${DC[@]}" ps --status running --services | grep -qx backend; then
+  "${DC[@]}" up -d backend
+fi
 "${DC[@]}" restart backend
 sleep 10
 "${DC[@]}" ps
