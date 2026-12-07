@@ -11,17 +11,17 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   }
   if (err instanceof ZodError) {
     const first = err.errors[0];
-    res.status(400).json({ code: 400, message: `参数校验失败：${first?.message || '格式错误'}`, data: null });
+    res.status(400).json({ code: 400, message: `参数校验失败：${first?.message || '格式错误'}`, data: null, errorCode: 'VALIDATION_ERROR' });
     return;
   }
   if (err instanceof SyntaxError) {
-    res.status(400).json({ code: 400, message: '请求体 JSON 格式错误', data: null });
+    res.status(400).json({ code: 400, message: '请求体 JSON 格式错误', data: null, errorCode: 'INVALID_JSON' });
     return;
   }
   // multer 文件过大等错误
   const anyErr = err as any;
   if (anyErr && anyErr.code === 'LIMIT_FILE_SIZE') {
-    res.status(400).json({ code: 400, message: '文件大小超出限制', data: null });
+    res.status(400).json({ code: 400, message: '文件大小超出限制', data: null, errorCode: 'FILE_TOO_LARGE' });
     return;
   }
   logger.error('unhandled-error', {
@@ -31,10 +31,10 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     message: err instanceof Error ? err.message : String(err),
     stack: err instanceof Error ? err.stack : undefined,
   });
-  res.status(500).json({ code: 500, message: '服务器内部错误', data: null });
+  res.status(500).json({ code: 500, message: '服务器内部错误', data: null, errorCode: 'INTERNAL_ERROR' });
 }
 
 /** 404 处理 */
 export function notFoundHandler(req: Request, res: Response): void {
-  res.status(404).json({ code: 404, message: `接口不存在: ${req.method} ${req.path}`, data: null });
+  res.status(404).json({ code: 404, message: `接口不存在: ${req.method} ${req.path}`, data: null, errorCode: 'NOT_FOUND' });
 }

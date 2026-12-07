@@ -1,4 +1,4 @@
-// 通用响应结构
+// 通用响应结构。默认保持 any 以兼容现有页面的灵活解包；新接口应声明具体 T。
 export interface ApiResult<T = any> {
   code: number;
   message: string;
@@ -11,6 +11,12 @@ export interface PageResult<T = any> {
   page: number;
   pageSize: number;
 }
+
+/** 列表查询的通用参数：页码/每页 + 可选筛选字段。 */
+export type ListParams = Record<string, string | number | boolean | null | undefined>;
+
+/** API 请求载荷：按 JSON 对象传入，具体字段由调用方校验。 */
+export type ApiPayload = Record<string, unknown> | FormData;
 
 // 登录用户
 export interface UserInfo {

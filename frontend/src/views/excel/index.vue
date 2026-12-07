@@ -259,6 +259,7 @@ import { excelApi } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 import ImportTaskTable from '@/components/ImportTaskTable.vue';
 import { SPECIAL_TASK_TYPES } from '@/utils/importTask';
+import { saveBlobAsDownload } from '@/utils/blobDownload';
 
 const auth = useAuthStore();
 const activeTab = ref('import');
@@ -359,13 +360,7 @@ async function loadSpecialTypes() {
 async function downloadSpecialTemplate() {
   if (!spForm.type) return;
   const res: any = await excelApi.specialTemplate(spForm.type);
-  const blob = new Blob([res.data]);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `special_${spForm.type}_template.xlsx`;
-  a.click();
-  URL.revokeObjectURL(url);
+  await saveBlobAsDownload(res.data, `special_${spForm.type}_template.xlsx`);
 }
 
 async function doImportSpecial(options: any) {
@@ -425,13 +420,7 @@ async function loadKgTypes() {
 
 async function downloadKeyGroupTemplate() {
   const res: any = await excelApi.keyGroupTemplate();
-  const blob = new Blob([res.data]);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'keygroup_import_template.xlsx';
-  a.click();
-  URL.revokeObjectURL(url);
+  await saveBlobAsDownload(res.data, 'keygroup_import_template.xlsx');
 }
 
 async function doImportKeyGroup(options: any) {
@@ -461,13 +450,7 @@ async function doImportKeyGroup(options: any) {
 
 async function downloadTemplate() {
   const res: any = await excelApi.template();
-  const blob = new Blob([res.data]);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'population_import_template.xlsx';
-  a.click();
-  URL.revokeObjectURL(url);
+  await saveBlobAsDownload(res.data, 'population_import_template.xlsx');
 }
 
 async function loadTasks() {
@@ -500,13 +483,7 @@ async function loadKgTasks() {
 
 async function downloadErrors(row: any) {
   const res: any = await excelApi.downloadErrors(row.id);
-  const blob = new Blob([res.data]);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `import_errors_${row.id}.xlsx`;
-  a.click();
-  URL.revokeObjectURL(url);
+  await saveBlobAsDownload(res.data, `import_errors_${row.id}.xlsx`);
 }
 
 async function doExport() {
@@ -528,13 +505,7 @@ async function loadExportTasks() {
 
 async function downloadExport(row: any) {
   const res: any = await excelApi.downloadExport(row.id);
-  const blob = new Blob([res.data]);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `population_export_${row.id}.xlsx`;
-  a.click();
-  URL.revokeObjectURL(url);
+  await saveBlobAsDownload(res.data, `population_export_${row.id}.xlsx`);
 }
 
 onMounted(() => {

@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios';
 import { ElMessage } from 'element-plus';
-import type { ApiResult } from '@/types';
+import type { ApiPayload, ApiResult, ListParams } from '@/types';
 
 const request: AxiosInstance = axios.create({
   baseURL: '/api',
@@ -45,18 +45,18 @@ request.interceptors.response.use(
 export default request;
 
 /** 泛型请求方法（返回已解包 data 的 ApiResult） */
-export function get<T = any>(url: string, params?: any): Promise<ApiResult<T>> {
+export function get<T = any>(url: string, params?: ListParams): Promise<ApiResult<T>> {
   return request.get(url, { params }) as unknown as Promise<ApiResult<T>>;
 }
 
-export function post<T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<ApiResult<T>> {
+export function post<T = any>(url: string, data?: ApiPayload, config?: AxiosRequestConfig): Promise<ApiResult<T>> {
   return request.post(url, data, config) as unknown as Promise<ApiResult<T>>;
 }
 
-export function put<T = any>(url: string, data?: any): Promise<ApiResult<T>> {
+export function put<T = any>(url: string, data?: ApiPayload): Promise<ApiResult<T>> {
   return request.put(url, data) as unknown as Promise<ApiResult<T>>;
 }
 
-export function del<T = any>(url: string, params?: any): Promise<ApiResult<T>> {
+export function del<T = any>(url: string, params?: ListParams): Promise<ApiResult<T>> {
   return request.delete(url, { params }) as unknown as Promise<ApiResult<T>>;
 }

@@ -54,6 +54,7 @@ import { ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { excelApi } from '@/api';
 import { taskTypeLabel, taskTypeTag } from '@/utils/importTask';
+import { saveBlobAsDownload } from '@/utils/blobDownload';
 
 withDefaults(
   defineProps<{
@@ -94,21 +95,15 @@ function statusTag(row: any): any {
   return isStale(row) ? 'danger' : STATUS_TAG[row.status] || 'info';
 }
 
-function saveBlob(data: any, filename: string) {
-  const blob = data instanceof Blob ? data : new Blob([data]);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+async function saveBlob(data: any, filename: string) {
+  await saveBlobAsDownload(data, filename);
 }
 
 async function downloadErrors(row: any) {
   downloadingId.value = row.id;
   try {
     const res: any = await excelApi.downloadErrors(row.id);
-    saveBlob(res.data, `import_errors_${row.id}.xlsx`);
+    await saveBlob(res.data, `import_errors_${row.id}.xlsx`);
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || '下载失败');
   } finally {

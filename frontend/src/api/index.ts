@@ -1,5 +1,5 @@
 import request, { get, post, put, del } from './request';
-import type { PageResult, UserInfo } from '@/types';
+import type { ApiPayload, ListParams, PageResult, UserInfo } from '@/types';
 
 // ===== 认证 =====
 export const authApi = {
@@ -10,65 +10,65 @@ export const authApi = {
 
 // ===== 人员 =====
 export const personApi = {
-  list: (params: any) => get<PageResult>('/persons', params),
+  list: (params: ListParams) => get<PageResult>('/persons', params),
   detail: (id: number) => get(`/persons/${id}`),
-  create: (data: any) => post('/persons', data),
-  update: (id: number, data: any) => put(`/persons/${id}`, data),
-  changeStatus: (id: number, data: any) => post(`/persons/${id}/status`, data),
-  batchStatus: (data: any) => post('/persons/batch-status', data),
+  create: (data: ApiPayload) => post('/persons', data),
+  update: (id: number, data: ApiPayload) => put(`/persons/${id}`, data),
+  changeStatus: (id: number, data: ApiPayload) => post(`/persons/${id}/status`, data),
+  batchStatus: (data: ApiPayload) => post('/persons/batch-status', data),
   changes: (id: number) => get(`/persons/${id}/changes`),
-  addTag: (id: number, data: any) => post(`/persons/${id}/tags`, data),
+  addTag: (id: number, data: ApiPayload) => post(`/persons/${id}/tags`, data),
   removeTag: (id: number, linkId: number) => del(`/persons/${id}/tags/${linkId}`),
-  batchTags: (data: any) => post('/persons/batch-tags', data),
+  batchTags: (data: ApiPayload) => post('/persons/batch-tags', data),
   remove: (id: number) => del(`/persons/${id}`),
   options: () => get('/persons/meta/options'),
 };
 
 // ===== 家庭 =====
 export const familyApi = {
-  list: (params: any) => get<PageResult>('/families', params),
+  list: (params: ListParams) => get<PageResult>('/families', params),
   detail: (id: number) => get(`/families/${id}`),
-  create: (data: any) => post('/families', data),
-  update: (id: number, data: any) => put(`/families/${id}`, data),
-  addMember: (id: number, data: any) => post(`/families/${id}/members`, data),
+  create: (data: ApiPayload) => post('/families', data),
+  update: (id: number, data: ApiPayload) => put(`/families/${id}`, data),
+  addMember: (id: number, data: ApiPayload) => post(`/families/${id}/members`, data),
   removeMember: (id: number, memberId: number) => del(`/families/${id}/members/${memberId}`),
-  changeHead: (id: number, data: any) => post(`/families/${id}/head`, data),
+  changeHead: (id: number, data: ApiPayload) => post(`/families/${id}/head`, data),
   remove: (id: number) => del(`/families/${id}`),
   /** 按门牌号（地址）自动归户；dryRun=1 仅预览 */
-  autoGroup: (data: any) => post('/families/auto-group', data),
+  autoGroup: (data: ApiPayload) => post('/families/auto-group', data),
 };
 
 // ===== 网格 =====
 export const gridApi = {
-  list: (params: any) => get<PageResult>('/grids', params),
-  villages: (params?: any) => get('/grids/villages', params),
+  list: (params: ListParams) => get<PageResult>('/grids', params),
+  villages: (params?: ListParams) => get('/grids/villages', params),
   /** 保存村庄负责人/手机号（落库，需 grid:manage） */
   saveVillageContact: (data: { villageName: string; manager?: string; phone?: string }) =>
     put('/grids/villages/contact', data),
   detail: (id: number) => get(`/grids/${id}`),
-  create: (data: any) => post('/grids', data),
-  update: (id: number, data: any) => put(`/grids/${id}`, data),
-  transferPerson: (data: any) => post('/grids/transfer-person', data),
+  create: (data: ApiPayload) => post('/grids', data),
+  update: (id: number, data: ApiPayload) => put(`/grids/${id}`, data),
+  transferPerson: (data: ApiPayload) => post('/grids/transfer-person', data),
   remove: (id: number) => del(`/grids/${id}`),
 };
 
 // ===== 标签 =====
 export const tagApi = {
   categories: () => get('/tags/categories'),
-  createCategory: (data: any) => post('/tags/categories', data),
-  updateCategory: (id: number, data: any) => put(`/tags/categories/${id}`, data),
-  definitions: (params: any) => get<PageResult>('/tags/definitions', params),
-  createDefinition: (data: any) => post('/tags/definitions', data),
-  updateDefinition: (id: number, data: any) => put(`/tags/definitions/${id}`, data),
+  createCategory: (data: ApiPayload) => post('/tags/categories', data),
+  updateCategory: (id: number, data: ApiPayload) => put(`/tags/categories/${id}`, data),
+  definitions: (params: ListParams) => get<PageResult>('/tags/definitions', params),
+  createDefinition: (data: ApiPayload) => post('/tags/definitions', data),
+  updateDefinition: (id: number, data: ApiPayload) => put(`/tags/definitions/${id}`, data),
   toggleDefinition: (id: number) => post(`/tags/definitions/${id}/toggle`),
   removeDefinition: (id: number) => del(`/tags/definitions/${id}`),
-  history: (params: any) => get<PageResult>('/tags/history', params),
+  history: (params: ListParams) => get<PageResult>('/tags/history', params),
 };
 
 // ===== 重点人群 =====
 export const keyGroupApi = {
   quick: () => get('/key-groups/quick'),
-  query: (params: any) => get('/key-groups/query', params),
+  query: (params: ListParams) => get('/key-groups/query', params),
 };
 
 // ===== 统计 =====
@@ -83,15 +83,15 @@ export const statisticsApi = {
 export const excelApi = {
   template: () => request.get('/excel/template', { responseType: 'blob' }),
   import: (formData: FormData) => post('/excel/import', formData),
-  keyGroupTypes: () => get('/excel/key-group/types'),
+  keyGroupTypes: () => get<Array<{ type: string; label: string }>>('/excel/key-group/types'),
   keyGroupTemplate: () => request.get('/excel/template/key-group', { responseType: 'blob' }),
   importKeyGroup: (formData: FormData) => post('/excel/import-key-group', formData),
-  specialTypes: () => get('/excel/special/types'),
+  specialTypes: () => get<Array<{ type: string; label: string }>>('/excel/special/types'),
   specialTemplate: (type: string) => request.get(`/excel/template/special/${type}`, { responseType: 'blob' }),
   importSpecial: (formData: FormData) => post('/excel/import-special', formData),
-  importTasks: (params: any) => get<PageResult>('/excel/import-tasks', params),
+  importTasks: (params: ListParams) => get<PageResult>('/excel/import-tasks', params),
   importErrors: (id: number) => get(`/excel/import-tasks/${id}/errors`),
-  export: (data: any) => post('/excel/export', data),
+  export: (data: ApiPayload) => post('/excel/export', data),
   /**
    * 导出可选字段。
    * 必须从后端取：这份清单原先在前端硬编码过一份，已经与后端漂移
@@ -105,12 +105,12 @@ export const excelApi = {
 
 // ===== 导入待核查人员 =====
 export const pendingApi = {
-  list: (params: any) => get<PageResult>('/pending', params),
+  list: (params: ListParams) => get<PageResult>('/pending', params),
   summary: () => get('/pending/summary'),
   detail: (id: number) => get(`/pending/${id}`),
-  update: (id: number, data: any) => put(`/pending/${id}`, data),
-  confirm: (id: number, data?: any) => post(`/pending/${id}/confirm`, data || {}),
-  ignore: (id: number, data?: any) => post(`/pending/${id}/ignore`, data || {}),
+  update: (id: number, data: ApiPayload) => put(`/pending/${id}`, data),
+  confirm: (id: number, data?: ApiPayload) => post(`/pending/${id}/confirm`, data || {}),
+  ignore: (id: number, data?: ApiPayload) => post(`/pending/${id}/ignore`, data || {}),
   remove: (id: number) => del(`/pending/${id}`),
   batchDelete: (ids: number[]) => post('/pending/batch-delete', { ids }),
   batchIgnore: (ids: number[]) => post('/pending/batch-ignore', { ids }),
@@ -118,9 +118,9 @@ export const pendingApi = {
 
 // ===== 用户与权限 =====
 export const userApi = {
-  list: (params: any) => get<PageResult>('/users', params),
-  create: (data: any) => post('/users', data),
-  update: (id: number, data: any) => put(`/users/${id}`, data),
+  list: (params: ListParams) => get<PageResult>('/users', params),
+  create: (data: ApiPayload) => post('/users', data),
+  update: (id: number, data: ApiPayload) => put(`/users/${id}`, data),
   toggle: (id: number) => post(`/users/${id}/toggle`),
   roles: () => get('/users/roles'),
   permissions: () => get('/users/permissions'),
@@ -128,7 +128,7 @@ export const userApi = {
 
 // ===== 审计 =====
 export const auditApi = {
-  list: (params: any) => get<PageResult>('/audit-logs', params),
+  list: (params: ListParams) => get<PageResult>('/audit-logs', params),
   dicts: (type: string) => get(`/audit-logs/dicts/${type}`),
 };
 
@@ -152,12 +152,12 @@ export const mcpApi = {
 // ===== 专项条口台账 =====
 export const ledgerApi = {
   meta: () => get('/ledgers/meta'),
-  list: (params: any) => get<PageResult>('/ledgers/records', params),
+  list: (params: ListParams) => get<PageResult>('/ledgers/records', params),
   detail: (id: number) => get(`/ledgers/records/${id}`),
-  create: (data: any) => post('/ledgers/records', data),
-  update: (id: number, data: any) => put(`/ledgers/records/${id}`, data),
+  create: (data: ApiPayload) => post('/ledgers/records', data),
+  update: (id: number, data: ApiPayload) => put(`/ledgers/records/${id}`, data),
   remove: (id: number) => del(`/ledgers/records/${id}`),
-  stats: (params: any) => get('/ledgers/stats', params),
+  stats: (params: ListParams) => get('/ledgers/stats', params),
 };
 
 // ===== 通用附件 =====
