@@ -24,7 +24,9 @@ if [ -f .env ]; then
   mv .env.tmp .env
 fi
 
-VERSION="$IMG_VERSION" docker compose up -d frontend backend
+# 必须带 --force-recreate：compose 只按镜像 tag 判断要不要重建，同 tag 的
+# digest 变了（同版本号重发/latest 指向新提交）时会静默不重建，回滚形同虚设。
+VERSION="$IMG_VERSION" docker compose up -d --force-recreate frontend backend
 
 echo "[rollback] 等待服务就绪..."
 sleep 15

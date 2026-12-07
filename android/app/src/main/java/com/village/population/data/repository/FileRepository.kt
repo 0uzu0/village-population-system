@@ -63,6 +63,7 @@ class FileRepository(
         bizType: String? = null,
         bizId: Int? = null,
         capturedAt: Long? = null,
+        idempotencyKey: String? = null,
     ): FileDto {
         val mime = mimeOf(file.name)
         val part = MultipartBody.Part.createFormData(
@@ -76,6 +77,7 @@ class FileRepository(
                 bizType = (bizType ?: "").toRequestBody(TEXT_PLAIN),
                 bizId = (bizId?.toString() ?: "").toRequestBody(TEXT_PLAIN),
                 capturedAt = (capturedAt?.toString() ?: "").toRequestBody(TEXT_PLAIN),
+                idempotencyKey = idempotencyKey,
             )
         }
     }

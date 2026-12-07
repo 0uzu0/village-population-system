@@ -5,6 +5,7 @@ import multer from 'multer';
 import { z } from 'zod';
 import { query, queryOne, execute } from '../config/db';
 import { authMiddleware } from '../middleware/auth';
+import { idempotent } from '../middleware/idempotency';
 import { hasAnyPermission } from '../middleware/rbac';
 import { ok, okPage, fail, AppError, PageResult } from '../utils/response';
 import { writeAudit } from '../middleware/audit';
@@ -359,7 +360,7 @@ function serveFile(req: Request, res: Response, absPath: string, contentType: st
 // 上传
 // 注意：/upload 必须定义在 /:id 之前，否则 'upload' 会被 :id 捕获
 // ---------------------------------------------------------------------------
-router.post('/upload', preUploadGuard, uploadSingle, async (req: Request, res: Response) => {
+router.post('/upload', preUploadGuard, idempotent('FILE_UPLOAD'), uploadSingle, async (req: Request, res: Response) => {
   const file = req.file;
   if (!file) throw new AppError('未接收到文件', 400, 'NO_FILE');
 

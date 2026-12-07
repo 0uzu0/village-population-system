@@ -114,7 +114,7 @@ JOIN `person_tag` pt_keep
  AND pt_keep.`status` = 'ACTIVE'
 WHERE pt_lose.`status` = 'ACTIVE';
 
--- 4. 停用上述重复关联（person_tag 没有 (person_id, tag_id) 唯一索引，必须显式停用）
+-- 4. 停用上述重复关联（person_tag 的 (person_id, tag_id) 唯一索引由 V030 补齐，此处仍显式停用）
 UPDATE `person_tag` pt_lose
 JOIN `tmp_tag_merge` m ON m.`lose_id` = pt_lose.`tag_id`
 JOIN `person_tag` pt_keep
@@ -145,7 +145,7 @@ SET td.`enabled` = 0,
 WHERE td.`enabled` = 1;
 
 -- 7. 兜底去重：同一人对同一枚系统标签出现多条生效关联时，只保留 id 最小的一条。
---    为什么需要：person_tag **没有** (person_id, tag_id) 唯一索引，「不允许重复」是靠
+--    为什么需要：person_tag 的 (person_id, tag_id) 唯一索引由 V030 补齐，「不允许重复」是靠
 --    写入侧代码保证的（person.ts 里查 allow_duplicate）。第 5 步直接改 tag_id 绕开了那层
 --    检查——一个人若同时挂着两个同名的自定义标签，改完就会变成同一系统标签的两条 ACTIVE
 --    关联，统计按关联条数 COUNT 会把他数成两个人。

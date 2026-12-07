@@ -120,6 +120,23 @@ describe('useListUrlSync', () => {
     expect(query.tagIds).toEqual([2]);
   });
 
+  it('extras 默认值为 false 时，URL 里的 true 也还原为 true（不被比较表达式吃掉）', () => {
+    const remoteOnly = ref(false);
+    const api = useListUrlSync({
+      path: '/persons',
+      initial: () => ({ page: 1, pageSize: 20 }),
+      fields: [],
+      extras: { remoteOnly: { ref: remoteOnly, defaultValue: false } },
+    });
+    h.route.query = { remoteOnly: 'true' };
+    api.restoreQuery();
+    expect(remoteOnly.value).toBe(true);
+
+    h.route.query = { remoteOnly: 'false' };
+    api.restoreQuery();
+    expect(remoteOnly.value).toBe(false);
+  });
+
   it('parse 钩子挡掉白名单外的枚举值（否则非法值会被原样发给后端）', () => {
     h.route.query = { tagMode: 'EVIL' };
     const { query, restoreQuery } = setup();

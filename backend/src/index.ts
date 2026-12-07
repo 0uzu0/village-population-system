@@ -8,12 +8,18 @@ import { checkSystemTags } from './services/systemTagHealth';
 import { mcpConfigWarnings } from './modules/mcp/config';
 import { logger } from './utils/logger';
 
-// 双保险：即使有未被路由层捕获的 Promise 拒绝，也只记录日志而不打崩进程
+// 致命异常立即退出：未被路由层捕获的 Promise 拒绝会导致进程带病运行，
+// 可能持续写入错误数据，因此记录完整日志后立即退出，由外层守护进程重启。
 process.on('unhandledRejection', (reason) => {
-  logger.error('unhandled-rejection', { message: reason instanceof Error ? reason.message : String(reason) });
+  logger.error('unhandled-rejection', {
+    message: reason instanceof Error ? reason.message : String(reason),
+    stack: reason instanceof Error ? reason.stack : undefined,
+  });
+  process.exit(1);
 });
 process.on('uncaughtException', (err) => {
   logger.error('uncaught-exception', { message: err.message, stack: err.stack });
+  process.exit(1);
 });
 
 /** 首次启动：创建初始管理员并绑定系统管理员角色 */

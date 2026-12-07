@@ -252,8 +252,8 @@ export async function restorePopulationTag(
   const existing = await activePopulationTags(db, personId);
   if (existing.length) return 0;
 
-  // person_tag 没有 (person_id, tag_id) 唯一键，只能取最近一条关联行复用，
-  // 否则每次迁回都会多插一行历史。
+  // person_tag 已有 (person_id, tag_id) 唯一键；先尝试复用最近一条关联行，
+  // 插入用 IGNORE 兜底，并发恢复时也不会产生重复行或因唯一键冲突报错。
   const link = rowsOf(
     await db.query(`SELECT id FROM person_tag WHERE person_id = ? AND tag_id = ? ORDER BY id DESC LIMIT 1`, [
       personId,
@@ -265,7 +265,7 @@ export async function restorePopulationTag(
     await db.query(`UPDATE person_tag SET status = 'ACTIVE', expire_date = NULL WHERE id = ?`, [Number(link.id)]);
   } else {
     await db.query(
-      `INSERT INTO person_tag (person_id, tag_id, status, basis, created_by)
+      `INSERT IGNORE INTO person_tag (person_id, tag_id, status, basis, created_by)
        VALUES (?, ?, 'ACTIVE', ?, ?)`,
       [personId, tagId, `${STATUS_SYNC_PREFIX}恢复在册`, userId]
     );

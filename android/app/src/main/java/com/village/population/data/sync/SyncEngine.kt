@@ -3,6 +3,8 @@ package com.village.population.data.sync
 import com.village.population.data.local.queue.OfflineQueue
 import com.village.population.data.local.queue.QueuedOp
 import com.village.population.data.remote.ApiException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 
 /** 一次同步的结果。UI 与 Worker 都按它决定后续动作 */
@@ -43,8 +45,10 @@ class SyncEngine(
      */
     private val tokenProvider: () -> String?,
 ) {
+    /** WorkManager 与手动同步可能同时触发；串行化，防止同一队列被并发重放两次 */
+    private val runMutex = Mutex()
 
-    suspend fun run(): SyncOutcome {
+    suspend fun run(): SyncOutcome = runMutex.withLock {
         if (tokenProvider().isNullOrBlank()) return SyncOutcome.NotSignedIn
 
         val ops = queue.all()
@@ -69,7 +73,9 @@ class SyncEngine(
                     queue.update(op.copy(attempts = QueuedOp.MAX_ATTEMPTS, lastError = e.message))
                 }
             } catch (e: IOException) {
-                queue.update(op.copy(attempts = op.attempts + 1, lastError = e.message))
+                // 网络不通不是业务失败：attempts 不增加，弱网重连后还能继续重试；
+                // 但仍立刻中止本轮，不逐条白耗电，等系统下一次调度。
+                queue.update(op.copy(lastError = e.message))
                 return SyncOutcome.NetworkDown(sent, queue.count())
             }
         }

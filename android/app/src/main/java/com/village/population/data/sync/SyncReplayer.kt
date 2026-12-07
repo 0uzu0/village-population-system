@@ -26,34 +26,37 @@ class SyncReplayer(
 ) {
 
     suspend fun replay(op: QueuedOp) {
+        // 旧队列没有这个字段，回退到操作 id；只有重放路径传，前台正常写请求不带头。
+        val idempotencyKey = op.idempotencyKey ?: op.id
+
         when (op.type) {
             OpType.CREATE_PERSON -> exec.data {
-                api.createPerson(json.decodeFromString(PersonCreateRequest.serializer(), op.payload))
+                api.createPerson(json.decodeFromString(PersonCreateRequest.serializer(), op.payload), idempotencyKey = idempotencyKey)
             }
 
             OpType.UPDATE_PERSON -> {
                 val id = op.refId ?: return
                 exec.data {
-                    api.updatePerson(id, json.decodeFromString(PersonCreateRequest.serializer(), op.payload))
+                    api.updatePerson(id, json.decodeFromString(PersonCreateRequest.serializer(), op.payload), idempotencyKey = idempotencyKey)
                 }
             }
 
             OpType.ADD_PERSON_TAG -> {
                 val id = op.refId ?: return
                 exec.run {
-                    api.addPersonTag(id, json.decodeFromString(AddTagRequest.serializer(), op.payload))
+                    api.addPersonTag(id, json.decodeFromString(AddTagRequest.serializer(), op.payload), idempotencyKey = idempotencyKey)
                 }
             }
 
             // 待核查：入队时只存了 ids（与批量接口同一个结构），逐条重放
             OpType.PENDING_IGNORE -> {
                 val ids = json.decodeFromString(BatchIdsRequest.serializer(), op.payload).ids
-                for (id in ids) exec.run { api.ignorePending(id) }
+                for (id in ids) exec.run { api.ignorePending(id, idempotencyKey = idempotencyKey) }
             }
 
             OpType.PENDING_CONFIRM -> {
                 val ids = json.decodeFromString(BatchIdsRequest.serializer(), op.payload).ids
-                for (id in ids) exec.run { api.confirmPending(id) }
+                for (id in ids) exec.run { api.confirmPending(id, idempotencyKey = idempotencyKey) }
             }
 
             // 拍照留痕：本地文件还在就传，已经被清理掉就当作完成，避免队列永远清不空。
@@ -71,6 +74,7 @@ class SyncReplayer(
                     bizType = op.bizType,
                     bizId = op.refId,
                     capturedAt = op.capturedAt,
+                    idempotencyKey = idempotencyKey,
                 )
             }
 

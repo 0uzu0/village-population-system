@@ -27,6 +27,7 @@ import okhttp3.RequestBody
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.PUT
@@ -102,13 +103,13 @@ interface ApiService {
      * 也没失败」的结果必须由调用方明确区分，否则界面会当成建档成功直接返回列表。
      */
     @POST("api/persons")
-    suspend fun createPerson(@Body body: PersonCreateRequest): ApiEnvelope<PersonSaveResult>
+    suspend fun createPerson(@Body body: PersonCreateRequest, @Header("X-Idempotency-Key") idempotencyKey: String? = null): ApiEnvelope<PersonSaveResult>
 
     @PUT("api/persons/{id}")
-    suspend fun updatePerson(@Path("id") id: Int, @Body body: PersonCreateRequest): ApiEnvelope<PersonSaveResult>
+    suspend fun updatePerson(@Path("id") id: Int, @Body body: PersonCreateRequest, @Header("X-Idempotency-Key") idempotencyKey: String? = null): ApiEnvelope<PersonSaveResult>
 
     @POST("api/persons/{id}/tags")
-    suspend fun addPersonTag(@Path("id") id: Int, @Body body: AddTagRequest): VoidEnvelope
+    suspend fun addPersonTag(@Path("id") id: Int, @Body body: AddTagRequest, @Header("X-Idempotency-Key") idempotencyKey: String? = null): VoidEnvelope
 
     @DELETE("api/persons/{id}/tags/{linkId}")
     suspend fun removePersonTag(@Path("id") id: Int, @Path("linkId") linkId: Int): VoidEnvelope
@@ -168,10 +169,10 @@ interface ApiService {
     suspend fun updatePending(@Path("id") id: Int, @Body body: Map<String, String?>): VoidEnvelope
 
     @POST("api/pending/{id}/confirm")
-    suspend fun confirmPending(@Path("id") id: Int, @Body body: Map<String, String> = emptyMap()): VoidEnvelope
+    suspend fun confirmPending(@Path("id") id: Int, @Body body: Map<String, String> = emptyMap(), @Header("X-Idempotency-Key") idempotencyKey: String? = null): VoidEnvelope
 
     @POST("api/pending/{id}/ignore")
-    suspend fun ignorePending(@Path("id") id: Int, @Body body: Map<String, String> = emptyMap()): VoidEnvelope
+    suspend fun ignorePending(@Path("id") id: Int, @Body body: Map<String, String> = emptyMap(), @Header("X-Idempotency-Key") idempotencyKey: String? = null): VoidEnvelope
 
     @POST("api/pending/batch-ignore")
     suspend fun batchIgnorePending(@Body body: BatchIdsRequest): VoidEnvelope
@@ -198,6 +199,7 @@ interface ApiService {
         @Part("bizType") bizType: RequestBody,
         @Part("bizId") bizId: RequestBody,
         @Part("capturedAt") capturedAt: RequestBody,
+        @Header("X-Idempotency-Key") idempotencyKey: String? = null,
     ): ApiEnvelope<FileDto>
 
     /** 某个人员 / 台账名下的附件列表（人员详情的「现场照片」区走这里） */

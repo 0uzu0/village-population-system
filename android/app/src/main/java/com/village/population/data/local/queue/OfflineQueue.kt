@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** 队列里一条待同步的写操作 */
 @Serializable
@@ -37,6 +38,11 @@ data class QueuedOp(
      * 那样等于把「哪天去谁家拍的」这条线索抹掉。
      */
     val capturedAt: Long? = null,
+    /**
+     * 幂等键。重放写请求时作为 X-Idempotency-Key 发出，避免网络抖动重发造成重复建档；
+     * 缺省时回退到 [id]，兼容旧版本队列文件。
+     */
+    val idempotencyKey: String? = null,
 ) {
     val exhausted: Boolean get() = attempts >= MAX_ATTEMPTS
 
@@ -65,6 +71,11 @@ object OpType {
  */
 class OfflineQueue(private val dir: File, private val json: Json) {
 
+    /** 一次读盘期间发现的坏文件。通过 [drainCorruptFiles] 上报，避免静默丢队列 */
+    private data class CorruptFile(val path: String, val reason: String)
+
+    private val corruptFiles = CopyOnWriteArrayList<CorruptFile>()
+
     private val _size = MutableStateFlow(0)
 
     /**
@@ -90,21 +101,47 @@ class OfflineQueue(private val dir: File, private val json: Json) {
         ensureDir()
         return dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
             ?.mapNotNull { file ->
-                runCatching { json.decodeFromString(QueuedOp.serializer(), file.readText()) }.getOrNull()
+                runCatching { json.decodeFromString(QueuedOp.serializer(), file.readText()) }
+                    .getOrElse { e ->
+                        // 只跳过坏文件，不让一条写坏的记录拖垮整个队列；同时留痕，
+                        // 让「队列莫名其妙少了一条」不再是无声无息的。
+                        corruptFiles.add(CorruptFile(file.absolutePath, e.toString()))
+                        null
+                    }
             }
             ?.sortedBy { it.createdAt }
             ?: emptyList()
     }
 
+    /**
+     * 取出并清空自上次调用以来发现的坏队列文件（path → 解析失败原因）。
+     * 调用方（如同步引擎 / 诊断上报）可据此记录或上报，保证坏文件不会静默丢失。
+     */
+    fun drainCorruptFiles(): List<Pair<String, String>> =
+        corruptFiles.toList().also { corruptFiles.clear() }.map { it.path to it.reason }
+
+    /**
+     * 原子写入：先写 .tmp 再 rename，避免进程被杀时留下半截 JSON（见 JsonCache.kt:34-52）。
+     * rename 失败的退路与 JsonCache 一致：直接写目标文件并删掉 tmp。
+     */
+    private fun writeAtomically(target: File, text: String) {
+        val tmp = File(dir, "${target.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            target.writeText(text)
+            tmp.delete()
+        }
+    }
+
     fun enqueue(op: QueuedOp) {
         ensureDir()
-        fileOf(op.id).writeText(json.encodeToString(QueuedOp.serializer(), op))
+        writeAtomically(fileOf(op.id), json.encodeToString(QueuedOp.serializer(), op))
         _size.value = all().size
     }
 
     fun update(op: QueuedOp) {
         ensureDir()
-        fileOf(op.id).writeText(json.encodeToString(QueuedOp.serializer(), op))
+        writeAtomically(fileOf(op.id), json.encodeToString(QueuedOp.serializer(), op))
     }
 
     fun remove(id: String) {

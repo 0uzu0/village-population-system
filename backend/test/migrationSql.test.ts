@@ -169,3 +169,29 @@ describe('V026 下线家庭标签功能', () => {
     expect(sql).not.toMatch(/DROP TABLE IF EXISTS `?(family|person)`/);
   });
 });
+describe('V030 唯一索引与幂等键表', () => {
+  const sql = read('V030__idempotency_and_unique_keys.sql');
+
+  it('person_tag 存量重复先留痕停用，再清理孤儿行，最后建唯一索引', () => {
+    expect(sql).toContain('UPDATE person_tag pt');
+    expect(sql).toContain('DELETE FROM person_tag');
+    expect(sql).toMatch(/CREATE UNIQUE INDEX uk_pt_person_tag ON person_tag \(person_id, tag_id\)/i);
+    expect(sql).toContain('information_schema.STATISTICS');
+    expect(sql).toMatch(/PREPARE\s+\w+\s+FROM/i);
+  });
+
+  it('id_card 空字符串归一化为 NULL 后再保证唯一索引', () => {
+    expect(sql).toContain("UPDATE person SET id_card = NULL WHERE id_card = ''");
+    expect(sql).toMatch(/CREATE UNIQUE INDEX uk_person_idcard ON person \(id_card\)/i);
+  });
+
+  it('幂等键表字段满足 middleware 的抢占与回放需求', () => {
+    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS idempotency_keys/);
+    expect(sql).toMatch(/`key` VARCHAR\(191\) NOT NULL PRIMARY KEY/);
+    expect(sql).toContain('user_id INT NOT NULL');
+    expect(sql).toContain('scope VARCHAR(64) NOT NULL');
+    expect(sql).toContain('response JSON');
+    expect(sql).toContain('expires_at DATETIME');
+    expect(sql).toContain('INDEX idx_expires (expires_at)');
+  });
+});

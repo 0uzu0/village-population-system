@@ -5,7 +5,7 @@
 # 检查 frontend、backend、mysql 三个容器健康状态 + HTTP 探测
 # HTTP 端口自动取 .env 中的 HTTP_PORT（默认 80）
 # =============================================================
-set -uo pipefail
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(dirname "$SCRIPT_DIR")"
@@ -42,10 +42,23 @@ done
 echo ""
 echo "===== HTTP 探测（端口 ${HTTP_PORT}）====="
 if command -v curl >/dev/null 2>&1; then
-  echo "前端: $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${HTTP_PORT}/" 2>/dev/null || echo '无法访问')"
-  echo "后端健康接口: $(curl -s "http://127.0.0.1:${HTTP_PORT}/api/health" 2>/dev/null || echo '无法访问')"
+  # 前端必须返回 200（首页可达）；后端 /api/health 必须返回成功语义
+  # （当前接口返回 {"status":"UP",...}，UP 与旧版 ok/healthy 均视为健康）。
+  FRONT_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${HTTP_PORT}/" 2>/dev/null || true)"
+  printf "前端 HTTP 状态码: %s\n" "${FRONT_CODE:-无法访问}"
+  if [[ "$FRONT_CODE" != "200" ]]; then
+    echo "❌ 前端 HTTP 探测失败：期望 200，实际为 ${FRONT_CODE:-无法访问}"
+    ok=1
+  fi
+  BACK_BODY="$(curl -s "http://127.0.0.1:${HTTP_PORT}/api/health" 2>/dev/null || true)"
+  printf "后端健康接口: %s\n" "${BACK_BODY:-无法访问}"
+  # 用 grep -Ei 做子串匹配，要求和后端实际返回（status UP）及常见成功语义兼容
+  if ! printf '%s' "$BACK_BODY" | grep -Eiq '"?(status|health)"?[[:space:]]*[:=][[:space:]]*"?("up"|"ok"|"healthy")"?|"?(ok|healthy)"?[[:space:]]*:[[:space:]]*true'; then
+    echo "❌ 后端健康接口探测失败：响应中未找到 ok/healthy/UP 成功语义"
+    ok=1
+  fi
 else
-  echo "未安装 curl，跳过 HTTP 探测"
+  echo "⚠️  未安装 curl，跳过 HTTP 探测（仅检查容器状态；建议安装 curl 以获得完整健康检查）"
 fi
 
 if [[ "$ok" -eq 0 ]]; then

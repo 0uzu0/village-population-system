@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query, queryOne, execute, withTransaction } from '../config/db';
 import { authMiddleware } from '../middleware/auth';
 import { requirePermission } from '../middleware/rbac';
+import { idempotent } from '../middleware/idempotency';
 import { ok, okPage, AppError, PageResult } from '../utils/response';
 import { writeAudit } from '../middleware/audit';
 import { validateIdCard, birthFromIdCard, genderFromIdCard } from '../utils/idcard';
@@ -166,7 +167,7 @@ router.put('/:id', requirePermission('excel:import'), async (req: Request, res: 
 });
 
 /** 确认入库：补齐身份证后写入正式人员档案 */
-router.post('/:id/confirm', requirePermission('excel:import'), async (req: Request, res: Response) => {
+router.post('/:id/confirm', requirePermission('excel:import'), idempotent('PENDING_CONFIRM'), async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const p = await queryOne<any>('SELECT * FROM import_pending WHERE id = ?', [id]);
   if (!p) throw new AppError('待核查记录不存在', 404, 'NOT_FOUND');
@@ -209,16 +210,22 @@ router.post('/:id/confirm', requirePermission('excel:import'), async (req: Reque
   const personStatus = p.person_status || 'NORMAL';
 
   await withTransaction(async (conn) => {
-    const r: any = await conn.query(
+    let r: any;
+    try {
+      r = await conn.query(
       `INSERT INTO person (person_no, name, gender, birth_date, id_card, phone, phone_backup,
-        hukou_address, live_address, village, grid_id, family_id, relation, status, data_source, created_by, updated_by)
+          hukou_address, live_address, village, grid_id, family_id, relation, status, data_source, created_by, updated_by)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [
-        personNo, p.name, gender, birthDate, idCard, p.phone || null, p.phone_backup || null,
-        p.hukou_address || null, p.live_address || null, p.village || null,
-        gridId, familyId, relation, personStatus, 'PENDING_CONFIRM', req.user!.id, req.user!.id,
-      ]
-    );
+        [
+          personNo, p.name, gender, birthDate, idCard, p.phone || null, p.phone_backup || null,
+          p.hukou_address || null, p.live_address || null, p.village || null,
+          gridId, familyId, relation, personStatus, 'PENDING_CONFIRM', req.user!.id, req.user!.id,
+        ]
+      );
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_ENTRY') throw new AppError('该身份证号已存在于人员档案中', 409, 'DUPLICATE_ID_CARD');
+      throw err;
+    }
     const newId = (r[0] as any).insertId;
 
     if (familyId) {
@@ -281,7 +288,7 @@ router.post('/:id/confirm', requirePermission('excel:import'), async (req: Reque
 });
 
 /** 忽略该条（不入库，保留痕迹） */
-router.post('/:id/ignore', requirePermission('excel:import'), async (req: Request, res: Response) => {
+router.post('/:id/ignore', requirePermission('excel:import'), idempotent('PENDING_IGNORE'), async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const p = await queryOne<any>('SELECT * FROM import_pending WHERE id = ?', [id]);
   if (!p) throw new AppError('待核查记录不存在', 404, 'NOT_FOUND');

@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query, queryOne, execute, withTransaction, pool } from '../config/db';
 import { authMiddleware } from '../middleware/auth';
 import { requirePermission } from '../middleware/rbac';
+import { idempotent } from '../middleware/idempotency';
 import { ok, okPage, AppError, PageResult } from '../utils/response';
 import { writeAudit } from '../middleware/audit';
 import { formatDate, today } from '../utils/date';
@@ -215,7 +216,7 @@ status: z.enum(PERSON_STATUSES).optional(),
 });
 
 /** 新增人员 */
-router.post('/', requirePermission('person:create'), async (req: Request, res: Response) => {
+router.post('/', requirePermission('person:create'), idempotent('CREATE_PERSON'), async (req: Request, res: Response) => {
   const body = personSchema.parse(req.body);
   const identity = prepareIdentity({ idCard: body.idCard || undefined, phone: body.phone || undefined, phoneBackup: body.phoneBackup || undefined });
 
@@ -241,7 +242,7 @@ router.post('/', requirePermission('person:create'), async (req: Request, res: R
       familyNo = f?.family_no || null;
     }
     const pendingId = await withTransaction(async (conn) => {
-      const [r] = (await conn.query(
+      const r: any = await conn.query(
         `INSERT INTO import_pending (batch_no, row_no, reason, reason_text, name, gender, birth_date,
            id_card, phone, phone_backup, hukou_address, live_address, village, grid_no, family_no, relation, tag_ids,
            person_status, raw_data, created_by)
@@ -250,7 +251,7 @@ router.post('/', requirePermission('person:create'), async (req: Request, res: R
           batchNo, null, 'ID_CARD_MISSING', '人工新增人口未填写身份证号，需补录后确认入库',
           body.name, body.gender || null, body.birthDate || null, null,
           identity.phone || null, identity.phone_backup || null,
-          body.hukouAddress || null, body.liveAddress || null, body.village || null,
+            body.hukouAddress || null, body.liveAddress || null, body.village || null,
           gridNo, familyNo, body.relation || null,
           // 建档时选择的标签存下来，确认入库时回挂（此前直接丢弃，
           // 入库后「流动人口」等标签在前端消失）
@@ -258,11 +259,11 @@ router.post('/', requirePermission('person:create'), async (req: Request, res: R
           // 建档时填的人员状态一并带过去（V024）：此前这张表只认默认值 NORMAL，
           // 于是「新增一位已迁出/已死亡的人」在补录身份证后会被复活成正常人口。
           // 确认入库时按这一列写 person.status，与 Excel 导入同一口径。
-          body.status || 'NORMAL',
+            body.status || 'NORMAL',
           JSON.stringify({ source: 'MANUAL', form: req.body }),
           req.user!.id,
         ]
-      )) as any[];
+      );
       return Number((r as any).insertId);
     });
     await writeAudit({ userId: req.user!.id, username: req.user!.username, action: 'person:create_pending', request: { pendingId, name: body.name }, result: 'SUCCESS', ip: req.ip });
@@ -273,11 +274,13 @@ router.post('/', requirePermission('person:create'), async (req: Request, res: R
   // 人员主表、家庭成员关联、残疾档案三处写入放进同一事务：
   // 中途失败会留下「人员已建档但没归户/没有残疾档案」的残缺档案
   const newId = await withTransaction(async (conn) => {
-    const [r] = (await conn.query(
-      `INSERT INTO person (person_no, name, former_name, gender, birth_date, id_card, phone, phone_backup,
-        hukou_address, live_address, bank_account, subsidy_amount, village, grid_id, family_id, relation,
-        status, remark, family_condition, health_assessment, data_source, change_reason, created_by, updated_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    let r: any;
+    try {
+        [r] = (await conn.query(
+          `INSERT INTO person (person_no, name, former_name, gender, birth_date, id_card, phone, phone_backup,
+          hukou_address, live_address, bank_account, subsidy_amount, village, grid_id, family_id, relation,
+          status, remark, family_condition, health_assessment, data_source, change_reason, created_by, updated_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         personNo, body.name, body.formerName || null, body.gender || identity.gender || 'MALE',
         // 出生日期以身份证为准（年龄口径），无身份证时才用表单填写的值
@@ -290,8 +293,12 @@ router.post('/', requirePermission('person:create'), async (req: Request, res: R
         body.familyCondition || null, body.healthAssessment || null,
         'MANUAL', body.changeReason || null,
         req.user!.id, req.user!.id,
-      ]
-    )) as any[];
+        ]
+      )) as any[];
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_ENTRY') throw new AppError('该身份证号已存在于档案中', 409, 'DUPLICATE_ID_CARD');
+      throw err;
+    }
     const pid = Number((r as any).insertId);
 
     // 若关联家庭，写入家庭成员关联。
@@ -328,7 +335,7 @@ router.post('/', requirePermission('person:create'), async (req: Request, res: R
 });
 
 /** 编辑人员 */
-router.put('/:id', requirePermission('person:edit'), async (req: Request, res: Response) => {
+router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON'), async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const existing = await queryOne<any>('SELECT * FROM person WHERE id = ?', [id]);
   if (!existing) throw new AppError('人员不存在', 404, 'NOT_FOUND');
@@ -409,10 +416,16 @@ router.put('/:id', requirePermission('person:edit'), async (req: Request, res: R
       versionSql = ' AND row_version = ?';
       params.push(body.rowVersion);
     }
-    const [updateResult] = await conn.query(
+    let updateResult: any;
+    try {
+      [updateResult] = await conn.query(
       `UPDATE person SET ${sets.join(', ')} WHERE id = ?${versionSql}`,
-      params
-    );
+        params
+      );
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_ENTRY') throw new AppError('该身份证号已被其他档案使用', 409, 'DUPLICATE_ID_CARD');
+      throw err;
+    }
     if (body.rowVersion !== undefined && Number((updateResult as any)?.affectedRows ?? 0) === 0) {
       // 抛出去由 withTransaction 回滚，残疾/标签的写入一起撤销
       throw new AppError('该人员档案已被他人修改，请刷新后重试', 409, 'VERSION_CONFLICT');
@@ -695,7 +708,7 @@ router.get('/:id/changes', requirePermission('person:view'), async (req: Request
 });
 
 /** 给单个人员添加标签 */
-router.post('/:id/tags', requirePermission('tag:manage'), async (req: Request, res: Response) => {
+router.post('/:id/tags', requirePermission('tag:manage'), idempotent('ADD_PERSON_TAG'), async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const schema = z.object({
     tagId: z.coerce.number(),

@@ -87,6 +87,42 @@ class OfflineQueueTest {
     }
 
     @Test
+    fun `旧队列文件缺少幂等键时仍可解析_重放回退到id`() {
+        val legacy = """{"id":"old-1","type":"CREATE_PERSON","payload":"{}","createdAt":1700000000000}"""
+        val op = AppJson.decodeFromString(QueuedOp.serializer(), legacy)
+        assertEquals("old-1", op.id)
+        assertEquals(null, op.idempotencyKey)
+    }
+    @Test
+    fun `写入是原子的_不会留下tmp文件或半截JSON`() {
+        val o = op("a", 1000)
+        queue.enqueue(o)
+
+        assertEquals(1, queue.all().size)
+        assertTrue("原子写不应留下 .tmp 文件", dir.listFiles { it -> it.name.endsWith(".tmp") }.isNullOrEmpty())
+
+        // update 同样走原子写
+        queue.update(o.copy(attempts = 2))
+        assertEquals(2, queue.all().single().attempts)
+        assertTrue(dir.listFiles { it -> it.name.endsWith(".tmp") }.isNullOrEmpty())
+    }
+
+    @Test
+    fun `坏文件被跳过时可通过drainCorruptFiles上报_好数据不丢`() {
+        queue.enqueue(op("good", 1000))
+        val bad = File(dir, "broken.json").apply { writeText("{ 这不是合法 JSON") }
+
+        val all = queue.all()
+        assertEquals(1, all.size)
+        assertEquals("good", all.single().label)
+
+        val drained = queue.drainCorruptFiles()
+        assertEquals(1, drained.size)
+        assertEquals(bad.absolutePath, drained.single().first)
+        assertTrue("应记录解析失败原因", drained.single().second.isNotBlank())
+        assertTrue("上报后应清空，避免重复上报", queue.drainCorruptFiles().isEmpty())
+    }
+    @Test
     fun `损坏的队列文件被跳过而不是让整个队列读不出来`() {
         queue.enqueue(op("good", 1000))
         File(dir, "broken.json").writeText("{ 这不是合法 JSON")

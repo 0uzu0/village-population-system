@@ -168,15 +168,25 @@ class SyncEngineTest {
         val outcome = engine.run()
 
         assertTrue(outcome is SyncOutcome.NetworkDown)
-        // 两条都还在；只有「真的发过请求、真的失败」的那条被记一次重试次数。
-        // 后面那条压根没被尝试过，不能跟着扣次数——否则在同一条路线上信号时断时续，
-        // 排在后面的记录会「一次都没试过就到头了」，只能靠人工介入。
+        // 网络不通不是业务失败：两条都保留，且 attempts 都不增加，
+        // 否则弱网重连后重试预算被耗光，数据就永久卡住了。
         val ops = queue.all()
         assertEquals(2, ops.size)
-        assertEquals(listOf(1, 0), ops.map { it.attempts })
-        assertEquals("只应发出一次请求就中止", 1, ops.count { it.attempts > 0 })
+        assertEquals(listOf(0, 0), ops.map { it.attempts })
     }
 
+    @Test
+    fun `网络失败不消耗重试预算_连续两轮后attempts仍为0`() = runTest {
+        enqueuePersonOp("张三", "op-net")
+        server.shutdown() // 服务端不可达
+
+        assertTrue(engine.run() is SyncOutcome.NetworkDown)
+        assertTrue(engine.run() is SyncOutcome.NetworkDown)
+
+        val op = queue.all().single()
+        assertEquals(0, op.attempts)
+        assertEquals("网络断开不会进入 MockWebServer 的计数", 0, server.requestCount)
+    }
     @Test
     fun `401时停止并上报登录态失效`() = runTest {
         enqueuePersonOp("张三")
@@ -309,6 +319,23 @@ class SyncEngineTest {
         )
     }
 
+    @Test
+    fun `重放写请求带幂等键_旧队列回退到操作id`() = runTest {
+        // 显式 idempotencyKey 优先
+        enqueuePersonOp("张三", "op-idem")
+        queue.update(queue.all().single().copy(idempotencyKey = "key-custom"))
+        enqueueResponse("""{"code":0,"message":"success","data":{"id":1,"name":"张三"}}""")
+
+        engine.run()
+        assertEquals("key-custom", server.takeRequest().getHeader("X-Idempotency-Key"))
+
+        // 旧队列没有该字段：回退到 op.id
+        enqueuePersonOp("李四", "op-fallback")
+        enqueueResponse("""{"code":0,"message":"success","data":{"id":2,"name":"李四"}}""")
+
+        engine.run()
+        assertEquals("op-fallback", server.takeRequest().getHeader("X-Idempotency-Key"))
+    }
     /**
      * 旧版本 APK 留下的队列文件里没有 bizType / capturedAt 这两个字段，
      * 升级后必须还能读出来（缺省为 null），而不是整条反序列化失败、把队列清空掉。

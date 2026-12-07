@@ -110,7 +110,12 @@ export function useListUrlSync<Q extends Record<string, any>>(opts: UseListUrlSy
     for (const [name, spec] of Object.entries(opts.extras || {})) {
       const raw = (rq as any)[name];
       if (raw === undefined) continue;
-      spec.ref.value = String(raw) === String(spec.defaultValue);
+      // 不能再写 `String(raw) === String(defaultValue)`：那是在比较布尔表达式的值，
+      // 会把 'true'/'false' 还原成 true/false 之外的比较结果（defaultValue=true 时
+      // 'false' 被还原成 false 恰好对，defaultValue=false 时 'true' 会被还原成 false）。
+      // 只接受 true/false 字面量，其他写法按未设置处理，保持与 syncUrl 写入格式一致。
+      if (raw === 'true' || raw === 'false') spec.ref.value = raw === 'true';
+      else if (raw === '1' || raw === '0') spec.ref.value = raw === '1';
     }
     if (rq.page) (query as any).page = Number(rq.page) || DEFAULT_PAGE;
     if (rq.pageSize) (query as any).pageSize = Number(rq.pageSize) || DEFAULT_PAGE_SIZE;

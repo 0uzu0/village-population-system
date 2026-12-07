@@ -91,6 +91,7 @@ const FLOATING = { id: 14, code: FLOATING_POP_CODE, name: '流动人口' };
 
 const updateCall = (calls: Call[]) => calls.find((c) => /^UPDATE person_tag/.test(c.sql));
 const logCalls = (calls: Call[]) => calls.filter((c) => /^INSERT INTO tag_change_log/.test(c.sql));
+const insertCall = (calls: Call[]) => calls.find((c) => /^INSERT IGNORE INTO person_tag/.test(c.sql));
 
 describe('人口标签编码解析', () => {
   it('认两枚系统编码', () => {
@@ -219,6 +220,23 @@ describe('状态变更联动', () => {
     expect(logs[0].params[1]).toBe(HUKOU.id);
   });
 
+  it('无关联行时用 INSERT IGNORE 恢复，重复并发不会撞唯一键', async () => {
+    const { db, calls } = makeDb({
+      defs: [HUKOU, FLOATING],
+      lastRemovedTagId: HUKOU.id,
+      linkRow: null,
+      activeLinks: [],
+    });
+
+    const res = await restorePopulationTag(db, 7, 1);
+    expect(res).toBe(1);
+
+    const ins = insertCall(calls);
+    expect(ins).toBeDefined();
+    expect(ins!.sql).toContain('INSERT IGNORE INTO person_tag');
+    expect(ins!.params[0]).toBe(7);
+    expect(ins!.params[1]).toBe(HUKOU.id);
+  });
   it('从没被联动停用过 → 不恢复（不凭空造标签）', async () => {
     const { db, calls } = makeDb({ lastRemovedTagId: null });
     const res = await restorePopulationTag(db, 7, 1);
