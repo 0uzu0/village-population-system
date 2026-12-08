@@ -124,42 +124,15 @@
           <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
         </el-table-column>
         <!--
-          操作列：详情 / 状态 / 标签 / 删除合并到一列。
-          状态与标签用下拉同时承载「行内快捷」和「完整弹窗」两套入口：
-            - 快捷项不跳页、改完留在列表；
-            - 「详细设置…」「管理全部标签…」打开原弹窗，能填生效日期/原因、能移除标签。
-          此前把快捷项单开一列，与本列的状态/标签按钮重复，右侧白白多占 150px。
+          操作列：只保留 详情 / 删除。
+          状态变更与标签维护已按需求回归到「人口详情」页：
+            - 状态：详情页右上角「状态变更」按钮（StatusChangeDialog，可填生效日期/原因）；
+            - 标签：详情页「编辑」弹窗里的人口标签多选（增/删都在那里维护）。
+          列表页只保留查看类入口，行内不再放状态/标签下拉。
         -->
-        <el-table-column label="操作" width="280" fixed="right" class-name="op-nowrap">
+        <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(toPersonDetail(route, row.id))">详情</el-button>
-            <el-dropdown v-if="auth.hasPermission('person:status')" trigger="click" popper-class="vp-row-dropdown" @command="onStatusCommand(row, $event)">
-              <el-button link type="primary" size="small">状态<el-icon><ArrowDown /></el-icon></el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item
-                    v-for="s in QUICK_STATUS_OPTIONS"
-                    :key="s.value"
-                    :command="`quick:${s.value}`"
-                    :disabled="row.status === s.value"
-                  >{{ s.label }}</el-dropdown-item>
-                  <el-dropdown-item command="detail" divided>详细设置…</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-            <el-dropdown v-if="auth.hasPermission('tag:manage')" trigger="click" popper-class="vp-row-dropdown" @command="onTagCommand(row, $event)">
-              <el-button link type="primary" size="small">标签<el-icon><ArrowDown /></el-icon></el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item
-                    v-for="t in personTags"
-                    :key="t.id"
-                    :command="`quick:${t.id}`"
-                  >{{ isTagged(row, t.id) ? '✓ ' : '' }}{{ t.name }}</el-dropdown-item>
-                  <el-dropdown-item command="manage" divided>管理全部标签…</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
             <el-button
               v-if="auth.hasPermission('person:delete')"
               link type="danger" size="small" @click="removePerson(row)"
@@ -184,30 +157,6 @@
 
     <!-- 新增人员弹窗（编辑已移至人口详情页，共用同一个表单组件） -->
     <PersonFormDialog v-model="formVisible" :person-id="formPersonId" @saved="load" />
-
-    <!-- 标签管理弹窗 -->
-    <el-dialog v-model="tagVisible" :title="`标签管理 - ${tagTarget?.name || ''}`" width="520px">
-      <div class="tag-manager">
-        <div class="tag-add">
-          <el-select v-model="tagForm.tagId" placeholder="选择标签" filterable style="flex: 1">
-            <el-option v-for="t in personTags" :key="t.id" :label="t.name" :value="t.id" />
-          </el-select>
-          <el-button type="primary" @click="addTag">添加</el-button>
-        </div>
-        <el-divider>当前标签</el-divider>
-        <div v-if="tagTarget?.tags?.length" class="tag-list">
-          <el-tag
-            v-for="t in tagTarget.tags"
-            :key="t.linkId"
-            closable
-            :color="t.color"
-            style="color: #fff; margin: 4px"
-            @close="removeTag(t.linkId)"
-          >{{ t.name }}</el-tag>
-        </div>
-        <el-empty v-else description="暂无标签" :image-size="60" />
-      </div>
-    </el-dialog>
 
     <!-- 批量打标签弹窗 -->
     <el-dialog v-model="batchTagVisible" title="批量打标签" width="480px">
@@ -249,15 +198,8 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { personApi, tagApi, gridApi, qualityApi } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 import { toPersonDetail } from '@/utils/nav';
-import { STATUS_OPTIONS, statusLabel, statusTagType, isActiveStatus } from '@/utils/personStatus';
+import { STATUS_OPTIONS, statusLabel, statusTagType } from '@/utils/personStatus';
 
-/**
- * 行内快捷改状态的可选项。
- *
- * 与详情页 StatusChangeDialog 保持同一口径：不含「迁入」——迁入是建档时的初始状态，
- * 不是一个「变更动作」。列表页顶部的筛选下拉仍然给全部四态，因为那是筛「现在是什么状态」。
- */
-const QUICK_STATUS_OPTIONS = STATUS_OPTIONS.filter((s) => s.value !== 'MOVED_IN');
 import { formatTime, genderLabel, escapeHtml } from '@/utils/format';
 import { useListUrlSync } from '@/composables/useListUrlSync';
 import { useColumnVisibility } from '@/composables/useColumnVisibility';
@@ -313,13 +255,9 @@ const {
   extras: { activeOnly: { ref: activeOnly, defaultValue: true } },
 });
 
-/** 状态变更弹窗目标人员（单条或批量） */
+/** 状态变更弹窗目标人员（批量；单条入口在人口详情页） */
 const statusVisible = ref(false);
 const statusTargets = ref<{ id: number; name: string; status?: string }[]>([]);
-function openStatus(row: any) {
-  statusTargets.value = [{ id: row.id, name: row.name, status: row.status }];
-  statusVisible.value = true;
-}
 function openBatchStatus() {
   const rows = list.value.filter((r: any) => selectedIds.value.has(r.id));
   if (!rows.length) { ElMessage.warning('请先在列表中选择人员'); return; }
@@ -420,10 +358,6 @@ function onColumnCommand(prop: string) {
 const formVisible = ref(false);
 const formPersonId = ref<number | null>(null);
 
-const tagVisible = ref(false);
-const tagTarget = ref<any>(null);
-const tagForm = reactive({ tagId: null as number | null });
-
 const batchTagVisible = ref(false);
 const batchTagForm = reactive({ action: 'ADD', tagIds: [] as number[] });
 
@@ -470,28 +404,6 @@ function onSortChange({ prop, order }: any) {
 function openCreate() {
   formPersonId.value = null;
   formVisible.value = true;
-}
-
-async function openTagManager(row: any) {
-  const detail = await personApi.detail(row.id);
-  tagTarget.value = detail.data;
-  tagVisible.value = true;
-}
-async function addTag() {
-  if (!tagForm.tagId || !tagTarget.value) return;
-  await personApi.addTag(tagTarget.value.id, { tagId: tagForm.tagId });
-  ElMessage.success('标签已添加');
-  const d = await personApi.detail(tagTarget.value.id);
-  tagTarget.value = d.data;
-  load(); // 弹窗里加的标签也要同步回列表行，否则列表还显示旧标签
-}
-async function removeTag(linkId: number) {
-  if (!tagTarget.value) return;
-  await personApi.removeTag(tagTarget.value.id, linkId);
-  ElMessage.success('标签已移除');
-  const d = await personApi.detail(tagTarget.value.id);
-  tagTarget.value = d.data;
-  load(); // 弹窗里移除后列表仍显示旧标签（用户反馈：去除一个后仍然显示）
 }
 
 /** 删除单个人员（物理删除，不可恢复） */
@@ -596,95 +508,7 @@ async function confirmBatchDelete(ids: number[]): Promise<boolean> {
   } catch { return false; }
 }
 
-/* ---------------- 行内快捷操作（已并入「操作」列的下拉菜单） ---------------- */
-
-/** 已打上的标签：列表行的 tags 里 id 就是标签定义 id（不是关联 id，关联 id 只在详情里返回） */
-function isTagged(row: any, tagId: number): boolean {
-  return (row?.tags || []).some((t: any) => t.id === tagId);
-}
-
-/** 状态下拉：quick:xxx 走行内快捷，detail 打开完整弹窗（可填生效日期/原因） */
-function onStatusCommand(row: any, command: string | number): void {
-  const cmd = String(command);
-  if (cmd === 'detail') { openStatus(row); return; }
-  if (cmd.startsWith('quick:')) void quickStatus(row, cmd.slice(6));
-}
-
-/** 标签下拉：quick:<tagId> 快捷加标，manage 打开完整弹窗（可移除标签） */
-function onTagCommand(row: any, command: string | number): void {
-  const cmd = String(command);
-  if (cmd === 'manage') { void openTagManager(row); return; }
-  if (cmd.startsWith('quick:')) {
-    const tag = personTags.value.find((t: any) => t.id === Number(cmd.slice(6)));
-    if (tag) void quickTag(row, tag);
-  }
-}
-
-/**
- * 行内状态快捷切换。
- *
- * 为什么不用 personApi.update(id, { status })：PUT /persons/:id 的 schema 确实收
- * status，但后端落库的 fieldMap 里没有它（status 只用于建档），传了也不会改。
- * 状态变更的唯一实现是 POST /persons/:id/status —— 它写变更流水、联动家庭成员
- * 关联与「户籍人口/流动人口」标签，绕开它等于把在册口径改坏。
- */
-async function quickStatus(row: any, status: string) {
-  if (!status || status === row.status) return;
-  // 迁出/死亡会让人退出在册口径（统计与重点人群名单），必须二次确认
-  if (!isActiveStatus(status)) {
-    try {
-      await ElMessageBox.confirm(
-        `将把「${row.name}」变更为「${statusLabel(status)}」。变更后该人员不再计入在册人口（档案、标签与变更记录保留，可随时改回）。`,
-        '状态变更确认',
-        { type: 'warning', confirmButtonText: '确认变更', cancelButtonText: '取消' }
-      );
-    } catch { return; }
-  }
-  try {
-    const res: any = await personApi.changeStatus(row.id, { status });
-    ElMessage.success(res?.message || '状态已更新');
-    load(); // 只改数据不改查询条件：分页与筛选原样保留
-  } catch {
-    /* 失败原因由 request 拦截器统一提示，这里不重复弹 */
-  }
-}
-
-/**
- * 行内快捷打标 / 取消打标（下拉里点一下切换）。
- *
- * 未打标的项 → POST /persons/:id/tags（body: { tagId }），而不是
- * personApi.update(id, { tagIds })：PUT 的 tagIds 是「全量覆盖」，要加一枚就得
- * 先拼出这人的全部标签 id，而列表行的 tags 只含有效标签、两人同时编辑还会
- * 互相覆盖；单条接口自己会做重复与互斥组校验，并写标签变更日志。
- * 已打标的项（带 ✓）→ 同一项再点一次即取消：走 POST /persons/batch-tags
- * （action: 'REMOVE'），因为移除接口需要关联 id（linkId），而列表接口不返回。
- */
-async function quickTag(row: any, tag: any) {
-  if (isTagged(row, tag.id)) {
-    try {
-      await ElMessageBox.confirm(
-        `将移除「${row.name}」的标签「${tag.name}」。`,
-        '移除标签确认',
-        { type: 'warning', confirmButtonText: '确认移除', cancelButtonText: '取消' }
-      );
-    } catch { return; }
-    try {
-      const res: any = await personApi.batchTags({ personIds: [row.id], tagIds: [tag.id], action: 'REMOVE' });
-      ElMessage.success(res?.message || `已移除「${row.name}」的「${tag.name}」`);
-      load();
-    } catch {
-      /* 业务错误由 request 拦截器提示 */
-    }
-    return;
-  }
-  try {
-    const res: any = await personApi.addTag(row.id, { tagId: tag.id });
-    ElMessage.success(res?.message || `已为「${row.name}」打上「${tag.name}」`);
-    load();
-  } catch {
-    /* 重复/互斥等业务错误由 request 拦截器提示 */
-  }
-}
+/* ---------------- 批量操作 ---------------- */
 
 function openBatchTag() { batchTagVisible.value = true; }
 async function submitBatchTag() {
@@ -761,12 +585,5 @@ onMounted(async () => {
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
   line-height: 1.5;
-}
-.tag-manager .tag-add {
-  display: flex;
-  gap: 8px;
-}
-.tag-list {
-  padding: 4px 0;
 }
 </style>

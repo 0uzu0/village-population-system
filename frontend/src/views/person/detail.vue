@@ -9,6 +9,19 @@
         <h2 class="vp-page-title" style="margin-top: 8px">{{ person?.name }} <span class="no">{{ person?.personNo }}</span></h2>
       </div>
       <div class="actions">
+        <!--
+          状态变更入口（原列表页行内下拉回归到详情页）：
+          死亡、迁出走这里登记——弹窗会写变更流水、联动家庭成员关联与
+          「户籍人口/流动人口」标签，可填生效日期（留空默认今天）与原因。
+        -->
+        <el-button
+          v-if="auth.hasPermission('person:status') && person"
+          type="warning"
+          plain
+          @click="statusVisible = true"
+        >
+          <el-icon><Switch /></el-icon>状态变更
+        </el-button>
         <el-button v-if="auth.hasPermission('person:edit')" type="primary" plain @click="formVisible = true">
           <el-icon><Edit /></el-icon>编辑
         </el-button>
@@ -168,6 +181,16 @@
     />
 
     <!--
+      状态变更弹窗：单条入口在详情页头部，批量入口在人口档案列表页工具栏，
+      共用同一个组件。变更成功后 reload 刷新状态标签、变更历史与人口标签卡片。
+    -->
+    <StatusChangeDialog
+      v-model="statusVisible"
+      :persons="person ? [{ id: person.id, name: person.name, status: person.status }] : []"
+      @done="reload"
+    />
+
+    <!--
       大图预览。用 Teleport 挂到 body：详情整页套着 v-loading 遮罩与 card 容器，
       留在原地会被它们的层级和 overflow 裁掉。
       预览里直接带删除按钮——「放大看清这张能不能用」和「决定删掉它」是同一个动作，
@@ -213,6 +236,7 @@ import { statusLabel, statusTagType } from '@/utils/personStatus';
 import { genderLabel, relationLabel } from '@/utils/format';
 import TagPill from '@/components/TagPill.vue';
 import PersonFormDialog from '@/components/PersonFormDialog.vue';
+import StatusChangeDialog from '@/components/StatusChangeDialog.vue';
 import ChangeTimeline from '@/components/ChangeTimeline.vue';
 import type { PersonChangeRow } from '@/types';
 
@@ -222,6 +246,8 @@ const auth = useAuthStore();
 const loading = ref(false);
 const person = ref<any>(null);
 const formVisible = ref(false);
+/** 状态变更弹窗（头部按钮触发；标签在「编辑」弹窗里维护） */
+const statusVisible = ref(false);
 
 /** 现场照片与其 blob URL。照片是取证材料，必须能看到原件，所以要真取回字节而不是给个链接 */
 const photos = ref<any[]>([]);

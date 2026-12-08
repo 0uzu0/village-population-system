@@ -1,8 +1,10 @@
 /**
- * 八项用户反馈（2026-12-08）守卫：
- * ①操作列一行 ②标签下拉可取消 ③标签弹窗改动同步列表 ④快照固定上月
- * ⑤small 表格字号统一 ⑥标签变更进「近期人口档案变更」 ⑦编辑自动生成变更原因
- * ⑧数据字典返回 dict_type。
+ * 用户反馈守卫：
+ * ①操作列瘦身（状态/标签入口回归详情页）②④快照固定上月
+ * ⑤small 表格字号统一 ⑥标签变更进「近期人口档案变更」
+ * ⑦编辑自动生成变更原因 ⑧数据字典返回 dict_type。
+ * （原 ②标签下拉 toggle、③弹窗同步列表 已随「状态/标签回归详情页」重构作废，
+ *  由下面的「入口回归详情页」用例替代。）
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
@@ -15,6 +17,8 @@ const personTagsSrc = read('backend/src/services/personTags.ts');
 const statisticsSrc = read('backend/src/modules/statistics.ts');
 const auditSrc = read('backend/src/modules/audit.ts');
 const personViewSrc = read('frontend/src/views/person/index.vue');
+const personDetailSrc = read('frontend/src/views/person/detail.vue');
+const formDialogSrc = read('frontend/src/components/PersonFormDialog.vue');
 const systemViewSrc = read('frontend/src/views/system/index.vue');
 const overrideCss = read('frontend/src/styles/element-override.css');
 
@@ -63,23 +67,30 @@ describe('⑦ 编辑自动生成变更原因（住址/电话变更等）', () =>
   });
 });
 
-describe('② 列表标签下拉可取消（toggle）', () => {
-  it('已打标再点一次 → batchTags REMOVE + 二次确认', () => {
-    expect(personViewSrc).toMatch(/action: 'REMOVE'/);
-    expect(personViewSrc).toMatch(/移除标签确认/);
+describe('① 状态/标签入口回归详情页，列表操作列只留 查看/删除', () => {
+  it('列表页不再有行内状态/标签下拉与标签管理弹窗', () => {
+    expect(personViewSrc).not.toContain('vp-row-dropdown');
+    expect(personViewSrc).not.toContain('QUICK_STATUS_OPTIONS');
+    expect(personViewSrc).not.toContain('quickTag');
+    expect(personViewSrc).not.toContain('quickStatus');
+    expect(personViewSrc).not.toContain('标签管理 -');
+    expect(personViewSrc).not.toContain('openTagManager');
   });
-  it('快捷打标成功后刷新列表', () => {
-    const quick = personViewSrc.slice(personViewSrc.indexOf('async function quickTag'));
-    expect(quick).toContain('load();');
+  it('操作列只保留 详情 / 删除（且不再撑宽）', () => {
+    expect(personViewSrc).toMatch(/label="操作" width="110" fixed="right"/);
   });
-});
-
-describe('③ 标签弹窗增删后同步列表', () => {
-  it('addTag / removeTag 都调用 load()', () => {
-    const add = personViewSrc.slice(personViewSrc.indexOf('async function addTag'), personViewSrc.indexOf('async function removeTag'));
-    const remove = personViewSrc.slice(personViewSrc.indexOf('async function removeTag'), personViewSrc.indexOf('/** 删除单个人员'));
-    expect(add).toContain('load();');
-    expect(remove).toContain('load();');
+  it('详情页头部挂状态变更按钮 + StatusChangeDialog', () => {
+    expect(personDetailSrc).toContain('<StatusChangeDialog');
+    expect(personDetailSrc).toContain('状态变更');
+    expect(personDetailSrc).toMatch(/statusVisible = true/);
+  });
+  it('标签维护保留在编辑弹窗（PersonFormDialog 多选 + 互斥）', () => {
+    expect(formDialogSrc).toContain('form.tagIds');
+    expect(formDialogSrc).toContain('applyTagExclusivity');
+  });
+  it('批量打标/批量状态变更入口仍在列表工具栏', () => {
+    expect(personViewSrc).toContain('openBatchTag');
+    expect(personViewSrc).toContain('openBatchStatus');
   });
 });
 
@@ -99,13 +110,6 @@ describe('⑤ small 表格字号统一', () => {
   it('element-override.css 覆盖 .el-table--small 硬编码 12px', () => {
     expect(overrideCss).toMatch(/\.el-table\.el-table--small \{[\s\S]*?font-size: var\(--font-size-base\)/);
     expect(overrideCss).toMatch(/\.el-table\.el-table--small th\.el-table__cell \{[\s\S]*?font-size: var\(--font-size-sm\)/);
-  });
-});
-
-describe('① 操作列四个按钮一行', () => {
-  it('列宽 280 + nowrap 兜底', () => {
-    expect(personViewSrc).toMatch(/label="操作" width="280" fixed="right" class-name="op-nowrap"/);
-    expect(overrideCss).toMatch(/\.el-table \.op-nowrap \.cell \{[\s\S]*?white-space: nowrap/);
   });
 });
 
