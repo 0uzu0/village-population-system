@@ -91,6 +91,15 @@ describe('Element Plus 按需引入', () => {
     expect(main).toContain("import 'element-plus/dist/index.css'");
   });
 
+  it('全局中文 locale 已配置（否则确认弹窗按钮回到英文默认 OK/Cancel）', () => {
+    const main = stripComments(read('src/main.ts'));
+    expect(main).toContain("import zhCn from 'element-plus/es/locale/lang/zh-cn'");
+    expect(main).toContain('provideGlobalConfig({ locale: zhCn }, app, true)');
+    // ElMessageBox 是命令式服务、渲染在组件树之外：不 app.use 拿不到 appContext，
+    // ConfigProvider 的 locale 对它不生效，按钮就会显示英文 OK / Cancel
+    expect(main).toContain('app.use(ElMessageBox)');
+  });
+
   it('vite.config.ts 的按需配置与全量 CSS 策略保持一致', () => {
     const cfg = stripComments(read('vite.config.ts'));
     expect(cfg).toContain('ElementPlusResolver');

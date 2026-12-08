@@ -133,3 +133,70 @@
 .el-empty__description p {
   color: var(--color-text-secondary);
 }
+
+/* =============================================================
+ * 全局质感打磨 —— 弹窗、反馈、交互细节
+ * ============================================================= */
+
+/* 弹窗标题层级：标题用 md 字号 + 加粗，与页面标题区分 */
+.el-dialog__title {
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+.el-message-box__title {
+  font-weight: 600;
+}
+.el-drawer__title {
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+
+/* MessageBox 用与弹窗一致的深阴影 */
+.el-message-box {
+  box-shadow: var(--shadow-modal);
+}
+
+/* ElMessage 胶囊化、通知卡片圆角化，统一反馈层质感 */
+.el-message {
+  border-radius: var(--radius-tag);
+  box-shadow: var(--shadow-popover);
+}
+.el-notification {
+  border-radius: 14px;
+  box-shadow: var(--shadow-popover);
+}
+
+/* 下拉/弹层加投影（浅色 popper 默认无阴影，观感偏平） */
+.el-popper.is-light {
+  box-shadow: var(--shadow-popover);
+}
+
+/* 主按钮：轻微投影 + 悬浮微抬（链接/文字按钮、禁用态除外） */
+.el-button--primary:not(.is-link):not(.is-text) {
+  box-shadow: 0 2px 8px rgba(57, 120, 246, 0.22);
+}
+.el-button--primary:not(.is-link):not(.is-text):hover:not(.is-disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(57, 120, 246, 0.28);
+}
+.el-button--primary:not(.is-link):not(.is-text):active:not(.is-disabled) {
+  transform: translateY(0);
+}
+
+/* 输入框悬浮边框加深，聚焦保持主色 */
+.el-input__wrapper:hover,
+.el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--color-border-dark) inset;
+}
+
+/* 分页按钮圆角 */
+.el-pagination .el-pager li,
+.el-pagination .btn-next,
+.el-pagination .btn-prev {
+  border-radius: var(--radius-sm);
+}
+
+/* 表格行悬浮背景过渡 */
+.el-table .el-table__row {
+  transition: background-color var(--transition-fast);
+}
