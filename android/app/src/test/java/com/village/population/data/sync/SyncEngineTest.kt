@@ -75,7 +75,9 @@ class SyncEngineTest {
         val files = FileRepository(api, exec)
         val replayer = SyncReplayer(api, exec, files, AppJson)
 
-        engine = SyncEngine(queue, replayer) { token }
+        // 冲突处理器是可选参数（默认 null），所以必须用具名参数跳过它，
+        // 否则尾随 lambda 会被当成 conflictResolver，编译报类型不匹配。
+        engine = SyncEngine(queue, replayer, tokenProvider = { token })
     }
 
     @After
