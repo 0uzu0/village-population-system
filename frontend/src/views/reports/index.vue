@@ -39,7 +39,7 @@
                 <el-tag v-for="f in t.fields.slice(0, 6)" :key="f" size="small" type="info" class="t-field">{{ f }}</el-tag>
                 <el-tag v-if="t.fields.length > 6" size="small" type="info" class="t-field">+{{ t.fields.length - 6 }}</el-tag>
               </div>
-              <el-button type="primary" size="small" :loading="exportingKey === t.key" @click="exportTemplate(t)">
+              <el-button class="t-export" type="primary" size="small" :loading="exportingKey === t.key" @click="exportTemplate(t)">
                 <el-icon><Download /></el-icon>导出 Excel
               </el-button>
             </div>
@@ -629,6 +629,9 @@ onBeforeUnmount(() => {
 }
 .t-field {
   max-width: 100%;
+}
+.t-export {
+  margin-top: auto;
 }
 .sheet-wrap {
   display: flex;
