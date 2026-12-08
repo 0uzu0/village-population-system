@@ -133,7 +133,7 @@
         <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(toPersonDetail(route, row.id))">详情</el-button>
-            <el-dropdown v-if="auth.hasPermission('person:status')" trigger="click" @command="onStatusCommand(row, $event)">
+            <el-dropdown v-if="auth.hasPermission('person:status')" trigger="click" popper-class="vp-row-dropdown" @command="onStatusCommand(row, $event)">
               <el-button link type="primary" size="small">状态<el-icon><ArrowDown /></el-icon></el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -147,7 +147,7 @@
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-dropdown v-if="auth.hasPermission('tag:manage')" trigger="click" @command="onTagCommand(row, $event)">
+            <el-dropdown v-if="auth.hasPermission('tag:manage')" trigger="click" popper-class="vp-row-dropdown" @command="onTagCommand(row, $event)">
               <el-button link type="primary" size="small">标签<el-icon><ArrowDown /></el-icon></el-button>
               <template #dropdown>
                 <el-dropdown-menu>

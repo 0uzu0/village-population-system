@@ -200,3 +200,27 @@
 .el-table .el-table__row {
   transition: background-color var(--transition-fast);
 }
+
+/*
+ * 表格行内「状态/标签」下拉（popper-class="vp-row-dropdown"）：
+ * 全局正文 15px 会原样继承进 teleport 到 body 的菜单里，菜单文字比表格还大；
+ * 这里压回 13px 并收紧内边距。菜单超长（如 12 枚标签）时内部滚动而不是
+ * 撑出整页滚动条——整页滚动条一出现一消失，表格就会左右抖一下。
+ */
+.vp-row-dropdown.el-popper {
+  max-width: 240px;
+  box-shadow: var(--shadow-popover);
+}
+.vp-row-dropdown .el-dropdown-menu {
+  max-height: 320px;
+  overflow: auto;
+  padding: 4px;
+}
+.vp-row-dropdown .el-dropdown-menu__item {
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  padding: 6px 14px;
+  margin: 2px 0;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
