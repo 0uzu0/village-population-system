@@ -54,6 +54,7 @@ declare module 'vue' {
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
     ElUpload: typeof import('element-plus/es')['ElUpload']
     ImportTaskTable: typeof import('./components/ImportTaskTable.vue')['default']
+    PersonFormDialog: typeof import('./components/PersonFormDialog.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     StatusChangeDialog: typeof import('./components/StatusChangeDialog.vue')['default']

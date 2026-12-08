@@ -7,12 +7,6 @@
         <div class="vp-page-subtitle">共 {{ total }} 名村民 · 支持多条件筛选与标签检索</div>
       </div>
       <div class="actions">
-        <el-button v-if="auth.hasPermission('excel:import')" @click="$router.push('/excel')">
-          <el-icon><Upload /></el-icon>导入
-        </el-button>
-        <el-button v-if="auth.hasPermission('person:export')" @click="openExport">
-          <el-icon><Download /></el-icon>导出
-        </el-button>
         <el-button type="primary" v-if="auth.hasPermission('person:create')" @click="openCreate">
           <el-icon><Plus /></el-icon>新增人员
         </el-button>
@@ -127,11 +121,14 @@
         <el-table-column v-if="isColVisible('updated_at')" prop="updatedAt" label="更新时间" width="160" sortable="custom">
           <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="270" fixed="right">
+        <!--
+          操作列只保留「查看类」动作：编辑已按需求收进人口详情页
+          （详情页顶部「编辑」按钮），列表里再放一个入口只会让两处表单分叉。
+        -->
+        <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(toPersonDetail(route, row.id))">详情</el-button>
             <el-button v-if="auth.hasPermission('person:status')" link type="primary" size="small" @click="openStatus(row)">状态</el-button>
-            <el-button v-if="auth.hasPermission('person:edit')" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button v-if="auth.hasPermission('tag:manage')" link type="primary" size="small" @click="openTagManager(row)">标签</el-button>
             <el-button
               v-if="auth.hasPermission('person:delete')"
@@ -155,138 +152,8 @@
       </div>
     </div>
 
-    <!-- 新增/编辑弹窗 -->
-    <!--
-      destroy-on-close：关闭即销毁弹窗内的组件实例与 DOM。
-      不开的话每次关闭只是隐藏，几十个表单组件（含几百个家庭 option）连同它们的
-      watcher 常驻内存，反复开关会越堆越多，最终把主线程拖垮、点侧边栏跳转卡死。
-
-      tab 加 lazy：三个页签共约 40 个表单控件，默认会一次性全部渲染，
-      首次点「新增人员」要现建这么多组件，所以刷新后第一次打开特别卡。
-      懒加载后只渲染当前页签，首次打开只需建「基本信息」这一屏。
-    -->
-    <el-dialog v-model="formVisible" :title="form.id ? '编辑人员' : '新增人员'" width="720px" top="6vh" destroy-on-close>
-      <el-tabs v-model="formTab" class="form-tabs">
-        <el-tab-pane label="基本信息" name="basic" lazy>
-          <el-form :model="form" label-width="100px">
-            <el-row :gutter="16">
-              <el-col :span="12"><el-form-item label="姓名" required><el-input v-model="form.name" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="曾用名"><el-input v-model="form.formerName" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="性别"><el-radio-group v-model="form.gender"><el-radio value="MALE">男</el-radio><el-radio value="FEMALE">女</el-radio></el-radio-group></el-form-item></el-col>
-              <el-col :span="12">
-                <el-form-item label="身份证号"><el-input v-model="form.idCard" placeholder="选填，自动校验" /></el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="出生日期">
-                  <div style="width: 100%">
-                    <el-date-picker
-                      v-model="form.birthDate"
-                      type="date"
-                      value-format="YYYY-MM-DD"
-                      style="width: 100%"
-                      :disabled="!!idCardBirth"
-                      placeholder="无身份证时手动填写"
-                    />
-                    <div class="hint">
-                      {{ idCardBirth ? '以身份证号为准，自动带出' : '填写身份证号后自动带出（年龄按身份证号计算）' }}
-                    </div>
-                  </div>
-                </el-form-item>
-              </el-col>
-              <el-col :span="12"><el-form-item label="联系电话"><el-input v-model="form.phone" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="备用手机号"><el-input v-model="form.phoneBackup" placeholder="家属/第二联系人" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="所属网格"><el-select v-model="form.gridId" filterable clearable style="width: 100%"><el-option v-for="g in options.grids" :key="g.id" :label="g.name" :value="g.id" /></el-select></el-form-item></el-col>
-              <!--
-                家庭下拉用 el-select-v2（虚拟滚动）而不是 el-select：
-                /persons/meta/options 返回的是全量家庭（无分页），一个村几百户时
-                el-select 会真的渲染几百个 el-option 节点，是弹窗卡顿的大头之一。
-                v2 只渲染可视区的十几条，数据量再大也是常数开销。
-              -->
-              <el-col :span="12">
-                <el-form-item label="所属家庭">
-                  <el-select-v2
-                    v-model="form.familyId"
-                    :options="familyOptions"
-                    filterable
-                    clearable
-                    style="width: 100%"
-                    placeholder="输入户号搜索"
-                  />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12"><el-form-item label="与户主关系"><el-select v-model="form.relation" clearable style="width: 100%"><el-option v-for="o in RELATION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" /></el-select></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="所属村庄"><el-input v-model="form.village" /></el-form-item></el-col>
-              <el-col :span="24"><el-form-item label="户籍地址"><el-input v-model="form.hukouAddress" /></el-form-item></el-col>
-              <el-col :span="24"><el-form-item label="居住地址"><el-input v-model="form.liveAddress" /></el-form-item></el-col>
-              <!-- 建档时就能挂标签，不必先保存再回列表页逐个去「标签」里加 -->
-              <el-col :span="24">
-                <el-form-item label="人口标签">
-                  <el-select-v2
-                    v-model="form.tagIds"
-                    :options="personTagOptions"
-                    multiple
-                    filterable
-                    clearable
-                    collapse-tags
-                    style="width: 100%"
-                    placeholder="可多选；空表示不打标签"
-                    @change="onFormTagsChange"
-                  />
-                  <div class="form-tip">流动人口 = 户籍不在本村、暂住本村的人员；户籍人口与流动人口互斥，同时选择时保留户籍人口。人口归属随状态联动：迁出、死亡后自动停用，改回在册时自动恢复。</div>
-                </el-form-item>
-              </el-col>
-              <el-col :span="24"><el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item></el-col>
-            </el-row>
-          </el-form>
-        </el-tab-pane>
-
-        <el-tab-pane label="补贴与评估" name="subsidy" lazy>
-          <el-form :model="form" label-width="100px">
-            <el-row :gutter="16">
-              <el-col :span="12"><el-form-item label="银行账号"><el-input v-model="form.bankAccount" placeholder="补贴发放到账账号" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="发放金额">
-                <el-input-number v-model="form.subsidyAmount" :min="0" :precision="2" :step="50" controls-position="right" style="width: 100%" placeholder="元/月" />
-              </el-form-item></el-col>
-              <el-col :span="24"><el-form-item label="家庭情况描述">
-                <el-input v-model="form.familyCondition" type="textarea" :rows="4" placeholder="家庭成员情况、收入来源、照护压力等" />
-              </el-form-item></el-col>
-              <el-col :span="24"><el-form-item label="身体评估结果">
-                <el-input v-model="form.healthAssessment" type="textarea" :rows="4" placeholder="健康状况、行动能力、就医需求等" />
-              </el-form-item></el-col>
-            </el-row>
-            <el-alert type="info" :closable="false" show-icon
-              title="发放金额为当前应发标准（元/月），用于重点人群筛查与补贴发放台账；如需逐次发放记录需另建发放台账。" />
-          </el-form>
-        </el-tab-pane>
-
-        <el-tab-pane label="残疾信息" name="disability" lazy>
-          <el-form :model="form" label-width="100px">
-            <el-row :gutter="16">
-              <el-col :span="12"><el-form-item label="残疾类别">
-                <el-select v-model="form.disabilityType" clearable filterable allow-create placeholder="非残疾人可留空" style="width: 100%">
-                  <el-option v-for="t in DISABILITY_TYPES" :key="t" :label="t" :value="t" />
-                </el-select>
-              </el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="残疾等级">
-                <el-select v-model="form.disabilityLevel" clearable placeholder="一级最重" style="width: 100%">
-                  <el-option v-for="l in DISABILITY_LEVELS" :key="l.value" :label="l.label" :value="l.value" />
-                </el-select>
-              </el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="残疾证号"><el-input v-model="form.disabilityCard" placeholder="如 132101199001011234" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="监护人"><el-input v-model="form.guardianName" placeholder="一级、二级必填" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="监护人手机"><el-input v-model="form.guardianPhone" placeholder="监护人联系电话" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item label="备注"><el-input v-model="form.disabilityRemark" /></el-form-item></el-col>
-            </el-row>
-            <el-alert type="warning" :closable="false" show-icon
-              title="残疾信息全部留空即视为「非残疾人」，保存时会清除该人员的残疾档案记录。" />
-          </el-form>
-        </el-tab-pane>
-      </el-tabs>
-      <template #footer>
-        <el-button @click="formVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveForm">保存</el-button>
-      </template>
-    </el-dialog>
+    <!-- 新增人员弹窗（编辑已移至人口详情页，共用同一个表单组件） -->
+    <PersonFormDialog v-model="formVisible" :person-id="formPersonId" @saved="load" />
 
     <!-- 标签管理弹窗 -->
     <el-dialog v-model="tagVisible" :title="`标签管理 - ${tagTarget?.name || ''}`" width="520px">
@@ -340,45 +207,25 @@
       </template>
     </el-dialog>
 
-    <!-- 导出弹窗 -->
-    <el-dialog v-model="exportVisible" title="导出人员数据" width="560px">
-      <el-form label-width="100px">
-        <el-form-item label="导出字段">
-          <el-checkbox-group v-model="exportForm.fields">
-            <el-checkbox v-for="f in exportFields" :key="f.key" :value="f.key">{{ f.label }}</el-checkbox>
-          </el-checkbox-group>
-        </el-form-item>
-        <el-form-item label="数据范围">
-          <el-checkbox v-model="exportForm.activeOnly">只导出在册人员</el-checkbox>
-          <div class="hint">取消勾选可导出含已迁出、已死亡的历史档案</div>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="exportVisible = false">取消</el-button>
-        <el-button type="primary" :loading="exporting" @click="submitExport">导出</el-button>
-      </template>
-    </el-dialog>
-
     <!-- 状态变更弹窗（单条 / 批量共用） -->
     <StatusChangeDialog v-model="statusVisible" :persons="statusTargets" @done="load" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, computed, watch } from 'vue';
+import { ref, reactive, onMounted, computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { personApi, tagApi, gridApi, excelApi } from '@/api';
+import { personApi, tagApi, gridApi } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 import { toPersonDetail } from '@/utils/nav';
 import { STATUS_OPTIONS, statusLabel, statusTagType } from '@/utils/personStatus';
-import { formatTime, genderLabel, RELATION_OPTIONS } from '@/utils/format';
-import { DISABILITY_LEVELS, DISABILITY_TYPES } from '@/utils/disability';
-import { birthFromIdCard, genderFromIdCard } from '@/utils/idcard';
+import { formatTime, genderLabel } from '@/utils/format';
 import { useListUrlSync } from '@/composables/useListUrlSync';
 import { useColumnVisibility } from '@/composables/useColumnVisibility';
 import TagPill from '@/components/TagPill.vue';
 import StatusChangeDialog from '@/components/StatusChangeDialog.vue';
+import PersonFormDialog from '@/components/PersonFormDialog.vue';
 
 const route = useRoute();
 import type { PersonItem } from '@/types';
@@ -386,7 +233,6 @@ import type { PersonItem } from '@/types';
 const auth = useAuthStore();
 const loading = ref(false);
 const saving = ref(false);
-const exporting = ref(false);
 const list = ref<PersonItem[]>([]);
 const total = ref(0);
 const selectedIds = ref<Set<number>>(new Set());
@@ -445,14 +291,6 @@ function openBatchStatus() {
 
 const personTags = computed(() => commonTags.value.filter((t: any) => t.object_type === 'PERSON' && t.enabled === 1));
 
-/** el-select-v2 的选项格式：{ label, value }。家庭全量返回，靠虚拟滚动扛住数量 */
-const familyOptions = computed(() =>
-  options.families.map((f: any) => ({ label: f.family_no, value: f.id }))
-);
-const personTagOptions = computed(() =>
-  personTags.value.map((t: any) => ({ label: t.name, value: t.id, code: t.code }))
-);
-
 /**
  * 标签互斥（数据驱动）：
  * 后端在标签字典里下发了 exclusive_group（互斥组）与 exclusive_priority
@@ -503,13 +341,6 @@ function tagNamesOf(ids: number[]): string {
     .join('、');
 }
 
-function onFormTagsChange(val: number[]) {
-  const { kept, removed } = applyTagExclusivity(val || []);
-  if (removed.length) {
-    ElMessage.warning(`标签互斥：已自动取消「${tagNamesOf(removed)}」`);
-  }
-  form.tagIds = kept;
-}
 function onBatchTagsChange(val: number[]) {
   if (batchTagForm.action !== 'ADD') return;
   const { kept, removed } = applyTagExclusivity(val || []);
@@ -547,53 +378,9 @@ function onColumnCommand(prop: string) {
   else toggleColumn(prop);
 }
 
-/**
- * 导出可选字段。**从后端取，不在前端硬编码**。
- *
- * 原先这里抄了一份字段表，与后端 EXPORT_FIELDS 已经漂移：少了「所属村庄」、
- * 重点人群标志列（党员/退役/低保…）与「全部标签」。用户勾不到这些列，
- * 但后端一直支持——这种"功能其实有、界面却没有"的问题最难被发现。
- * 现在后端 GET /excel/export-fields 是唯一来源，加字段只改一处。
- */
-const exportFields = ref<{ key: string; label: string }[]>([]);
-
-// 表单
+/** 新增人员弹窗：personId 为 null 表示新增。编辑入口在人口详情页，与这里共用同一表单组件 */
 const formVisible = ref(false);
-const formTab = ref('basic');
-/** 表单初始值：新增与重置共用，避免两处漏改字段 */
-const emptyForm = () => ({
-  id: null, name: '', formerName: '', gender: 'MALE', birthDate: '', idCard: '', phone: '', phoneBackup: '',
-  gridId: null, familyId: null, relation: '', village: '', hukouAddress: '', liveAddress: '', remark: '',
-  // 建档/编辑时一并维护的标签 id 列表（后端写入 person_tag）
-  tagIds: [] as number[],
-  // 补贴与评估（V008）
-  bankAccount: '', subsidyAmount: undefined as number | undefined, familyCondition: '', healthAssessment: '',
-  // 残疾档案（V008）：全部为空表示非残疾人，保存时后端会清除档案
-  disabilityType: '', disabilityLevel: '', disabilityCard: '',
-  guardianName: '', guardianPhone: '', disabilityRemark: '',
-  /**
-   * 乐观锁版本号（V022）：编辑时从详情接口带回来，保存时原样提交。
-   * 后端比对不一致会返回 409——说明打开表单之后有人改过这份档案，
-   * 直接覆盖会把对方的改动静默抹掉。新增时没有版本号，传 undefined。
-   */
-  rowVersion: undefined as number | undefined,
-});
-const form = reactive<any>(emptyForm());
-
-/**
- * 身份证号派生出的出生日期（年龄口径以身份证为准，与后端规则一致）。
- * 有值 = 该身份证能解析出合法出生日期，此时出生日期不可手改，且会即时覆盖表单值；
- * 无身份证 / 号码日期不合法时为空，可手动填写。
- */
-const idCardBirth = ref<string | null>(null);
-
-watch(() => form.idCard, (val: string) => {
-  const birth = birthFromIdCard(val || '');
-  idCardBirth.value = birth;
-  if (birth) form.birthDate = birth;
-  const g = genderFromIdCard(val || '');
-  if (g) form.gender = g;
-});
+const formPersonId = ref<number | null>(null);
 
 const tagVisible = ref(false);
 const tagTarget = ref<any>(null);
@@ -605,9 +392,6 @@ const batchTagForm = reactive({ action: 'ADD', tagIds: [] as number[] });
 const transferVisible = ref(false);
 const transferForm = reactive({ targetGridId: null as number | null, reason: '' });
 
-const exportVisible = ref(false);
-// 字段清单在打开弹窗时按需拉取，所以这里先留空，拉到后再全选
-const exportForm = reactive({ fields: [] as string[], activeOnly: true });
 
 function statusTag(s: string): any { return statusTagType(s); }
 
@@ -646,73 +430,8 @@ function onSortChange({ prop, order }: any) {
 }
 
 function openCreate() {
-  Object.assign(form, emptyForm());
-  formTab.value = 'basic';
+  formPersonId.value = null;
   formVisible.value = true;
-}
-/**
- * 编辑时拉一次详情：列表行不含残疾档案（person_disability 是 LEFT JOIN，
- * 未接进列表查询），否则打开弹窗会看到空白的残疾信息，误以为没建档。
- */
-async function openEdit(row: any) {
-  Object.assign(form, emptyForm());
-  formTab.value = 'basic';
-  const d = await personApi.detail(row.id);
-  const p = d.data || row;
-  Object.assign(form, {
-    id: p.id, name: p.name, formerName: p.formerName || '', gender: p.gender, birthDate: p.birthDate || '',
-    idCard: p.idCard || '', phone: p.phone || '', phoneBackup: p.phoneBackup || '',
-    gridId: p.gridId, familyId: p.familyId, relation: p.relation,
-    village: p.village || '', hukouAddress: p.hukouAddress || '', liveAddress: p.liveAddress || '', remark: p.remark || '',
-    // 详情里的标签回填到多选：列表行不带 tags，这里用的是 detail 接口的结果
-    tagIds: (p.tags || []).map((t: any) => t.id).filter((id: any) => typeof id === 'number'),
-    bankAccount: p.bankAccount || '',
-    subsidyAmount: p.subsidyAmount ?? undefined,
-    familyCondition: p.familyCondition || '', healthAssessment: p.healthAssessment || '',
-    disabilityType: p.disability?.type || '',
-    disabilityLevel: p.disability?.level || '',
-    disabilityCard: p.disability?.card || '',
-    guardianName: p.disability?.guardianName || '',
-    guardianPhone: p.disability?.guardianPhone || '',
-    disabilityRemark: p.disability?.remark || '',
-    // 打开表单这一刻的版本号，保存时带回给后端做并发校验
-    rowVersion: p.rowVersion,
-  });
-  formVisible.value = true;
-}
-async function saveForm() {
-  if (!form.name) { ElMessage.warning('请填写姓名'); return; }
-  saving.value = true;
-  try {
-    // 残疾信息作为嵌套对象提交；全空时后端按「非残疾人」处理并清除档案。
-    // 等级未选时是空串——后端 z.enum 不接受 ''，必须转 null（语义：未填）
-    const payload = {
-      ...form,
-      subsidyAmount: form.subsidyAmount ?? null,
-      disability: {
-        disabilityType: form.disabilityType || null,
-        disabilityLevel: form.disabilityLevel || null,
-        disabilityCard: form.disabilityCard || null,
-        guardianName: form.guardianName || null,
-        guardianPhone: form.guardianPhone || null,
-        remark: form.disabilityRemark || null,
-      },
-    };
-    if (form.id) {
-      await personApi.update(form.id, payload);
-      ElMessage.success('保存成功');
-    } else {
-      const res: any = await personApi.create(payload);
-      // 未填身份证号时后端不建正式档案，把这个人转入「待核查」待补录
-      if (res?.data?.pending) {
-        ElMessage.warning('未填写身份证号，已转入待核查人员；补录身份证后可确认入库');
-      } else {
-        ElMessage.success('保存成功');
-      }
-    }
-    formVisible.value = false;
-    load();
-  } finally { saving.value = false; }
 }
 
 async function openTagManager(row: any) {
@@ -794,40 +513,6 @@ async function submitTransfer() {
   } finally { saving.value = false; }
 }
 
-/**
- * 打开导出弹窗。字段清单按需拉取并缓存：清单由后端定义，可能随版本增减，
- * 每次打开都取一次最稳妥，但同一次会话里没必要反复请求。
- */
-async function openExport() {
-  exportVisible.value = true;
-  if (exportFields.value.length) return;
-  try {
-    const res = await excelApi.exportFields();
-    exportFields.value = res.data || [];
-    // 默认全选：用户点「导出」通常就是想要完整一份
-    exportForm.fields = exportFields.value.map((f) => f.key);
-  } catch {
-    ElMessage.error('导出字段加载失败，请稍后重试');
-  }
-}
-async function submitExport() {
-  exporting.value = true;
-  try {
-    const res: any = await excelApi.export({
-      ...exportForm,
-      keyword: query.keyword,
-      gridId: query.gridId,
-      villages: query.villages.join(',') || undefined,
-      status: query.status,
-      gender: query.gender,
-      // 导出的数据范围与列表保持一致
-      activeOnly: exportForm.activeOnly,
-    });
-    ElMessage.success(`导出完成，共 ${res.data.total} 条，请到 Excel 页面下载`);
-    exportVisible.value = false;
-  } finally { exporting.value = false; }
-}
-
 onMounted(async () => {
   // 支持从网格/村庄概览页跳转过来时带入筛选条件（/persons?gridId=1 或 ?village=艾园村），
   // 也支持从人员详情返回时还原离开前的筛选与分页
@@ -849,12 +534,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.form-tip {
-  font-size: 12px;
-  color: var(--color-text-secondary, #909399);
-  line-height: 1.5;
-  margin-top: 4px;
-}
 .person-page {
   display: flex;
   flex-direction: column;

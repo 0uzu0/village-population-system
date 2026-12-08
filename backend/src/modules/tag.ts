@@ -101,7 +101,6 @@ const defSchema = z.object({
   // 写接口：家庭标签功能已整体下线（V026），标签只允许人员维度
   objectType: z.literal('PERSON'),
   allowDuplicate: z.coerce.number().min(0).max(1).default(0),
-  isSensitive: z.coerce.number().min(0).max(1).default(0),
   needAudit: z.coerce.number().min(0).max(1).default(0),
 });
 
@@ -135,9 +134,9 @@ router.post('/definitions', requirePermission('tag:manage'), async (req: Request
   }
 
   const result = await execute(
-    `INSERT INTO tag_definition (category_id, name, code, alias, color, description, object_type, allow_duplicate, is_sensitive, need_audit, enabled, created_by)
-     VALUES (?,?,?,?,?,?,?,?,?,?,1,?)`,
-    [body.categoryId, body.name, body.code, body.alias || null, body.color, body.description || null, body.objectType, body.allowDuplicate, body.isSensitive, body.needAudit, req.user!.id]
+    `INSERT INTO tag_definition (category_id, name, code, alias, color, description, object_type, allow_duplicate, need_audit, enabled, created_by)
+     VALUES (?,?,?,?,?,?,?,?,?,1,?)`,
+    [body.categoryId, body.name, body.code, body.alias || null, body.color, body.description || null, body.objectType, body.allowDuplicate, body.needAudit, req.user!.id]
   );
   await writeAudit({ userId: req.user!.id, username: req.user!.username, action: 'tag:create', request: { code: body.code, name: body.name }, result: 'SUCCESS', ip: req.ip });
   return ok(res, { id: result.insertId }, '标签已创建');
@@ -167,8 +166,8 @@ router.put('/definitions/:id', requirePermission('tag:manage'), async (req: Requ
   if (sameName) throw new AppError(`已存在同名标签「${body.name}」（编码 ${sameName.code}）`, 409, 'DUPLICATE_TAG_NAME');
 
   await execute(
-    `UPDATE tag_definition SET category_id = ?, name = ?, code = ?, alias = ?, color = ?, description = ?, object_type = ?, allow_duplicate = ?, is_sensitive = ?, need_audit = ? WHERE id = ?`,
-    [body.categoryId, body.name, body.code, body.alias || null, body.color, body.description || null, body.objectType, body.allowDuplicate, body.isSensitive, body.needAudit, id]
+    `UPDATE tag_definition SET category_id = ?, name = ?, code = ?, alias = ?, color = ?, description = ?, object_type = ?, allow_duplicate = ?, need_audit = ? WHERE id = ?`,
+    [body.categoryId, body.name, body.code, body.alias || null, body.color, body.description || null, body.objectType, body.allowDuplicate, body.needAudit, id]
   );
   await writeAudit({ userId: req.user!.id, username: req.user!.username, action: 'tag:edit', request: { id, code: body.code }, result: 'SUCCESS', ip: req.ip });
   return ok(res, { id }, '标签已更新');

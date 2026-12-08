@@ -9,10 +9,10 @@
         <h2 class="vp-page-title" style="margin-top: 8px">{{ person?.name }} <span class="no">{{ person?.personNo }}</span></h2>
       </div>
       <div class="actions">
-        <el-button v-if="auth.hasPermission('person:status')" @click="statusVisible = true">
-          <el-icon><Refresh /></el-icon>变更状态
+        <el-button v-if="auth.hasPermission('person:edit')" type="primary" plain @click="formVisible = true">
+          <el-icon><Edit /></el-icon>编辑
         </el-button>
-        <el-button type="primary" @click="goBack">返回{{ back.title }}</el-button>
+        <el-button @click="goBack">返回{{ back.title }}</el-button>
       </div>
     </div>
 
@@ -170,10 +170,15 @@
       </div>
     </div>
 
-    <StatusChangeDialog
-      v-model="statusVisible"
-      :persons="person ? [{ id: person.id, name: person.name, status: person.status }] : []"
-      @done="reload"
+    <!--
+      编辑入口从列表页搬到详情页后，表单直接开在这里：
+      用户是在看这个人的档案时决定改他，改完停在原地继续看，比弹回列表更顺。
+      表单组件与列表页「新增人员」共用，保存后 reload 刷新本页。
+    -->
+    <PersonFormDialog
+      v-model="formVisible"
+      :person-id="person?.id ?? null"
+      @saved="reload"
     />
 
     <!--
@@ -221,14 +226,14 @@ import { useAuthStore } from '@/stores/auth';
 import { statusLabel, statusTagType } from '@/utils/personStatus';
 import { genderLabel, relationLabel } from '@/utils/format';
 import TagPill from '@/components/TagPill.vue';
-import StatusChangeDialog from '@/components/StatusChangeDialog.vue';
+import PersonFormDialog from '@/components/PersonFormDialog.vue';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const loading = ref(false);
 const person = ref<any>(null);
-const statusVisible = ref(false);
+const formVisible = ref(false);
 
 /** 现场照片与其 blob URL。照片是取证材料，必须能看到原件，所以要真取回字节而不是给个链接 */
 const photos = ref<any[]>([]);

@@ -11,8 +11,10 @@ const querySrc = read('services/personQuery.ts');
 const excelSrc = read('modules/excel/importPerson.ts');
 const pendingSrc = read('modules/pending.ts');
 const migSrc = read('db/migrations/V013__person_birth_from_idcard.sql');
+// v2.6.0 起人员表单抽成独立组件（列表页只保留「新增」入口，编辑入口在详情页），
+// 表单级断言跟着组件走，不再断言列表页源码。
 const pageSrc = fs.readFileSync(
-  path.resolve(__dirname, '../../frontend/src/views/person/index.vue'),
+  path.resolve(__dirname, '../../frontend/src/components/PersonFormDialog.vue'),
   'utf8'
 );
 const utilSrc = fs.readFileSync(

@@ -75,7 +75,7 @@
                   <span class="kg-label">生效方式</span>
                   <el-radio-group v-model="kgForm.applyMode">
                     <el-radio value="ACTIVE">直接生效</el-radio>
-                    <el-radio value="AUDIT">敏感标签待审核</el-radio>
+                    <el-radio value="AUDIT">待审核</el-radio>
                   </el-radio-group>
                 </div>
               </div>
@@ -102,7 +102,7 @@
                   <div>3. 在「人口标签」里<b>新增的标签会自动生效</b>，按标签名称或编码填写即可，无需修改模板。</div>
                   <div>4. <b>本导入不新建人员</b>，只按身份证号匹配已有档案并打标签；未匹配到的行会报错并可下载错误行。</div>
                   <div>5. 身份证号留空时按姓名匹配，姓名在系统中不唯一会要求补填身份证号，避免张冠李戴。</div>
-                  <div>6. 已存在的标签自动跳过，不会重复关联；敏感标签（优抚/低保/特困/残疾）默认直接生效，可改为「待审核」。</div>
+                  <div>6. 已存在的标签自动跳过，不会重复关联；标为「需要审核」的标签默认直接生效，可改为「待审核」。</div>
                 </div>
               </el-alert>
 
@@ -220,6 +220,31 @@
           <div class="export-box">
             <div class="card-title">导出配置</div>
             <el-form label-width="110px">
+              <el-form-item label="人口标签">
+                <el-select
+                  v-model="exportForm.tagIds"
+                  multiple
+                  filterable
+                  clearable
+                  collapse-tags
+                  collapse-tags-tooltip
+                  placeholder="不选则导出全部人员"
+                  style="width: 100%"
+                >
+                  <el-option v-for="t in personTags" :key="t.id" :label="t.name" :value="t.id" />
+                </el-select>
+                <div class="hint">只导出带有这些标签的人员；不选标签则导出全部</div>
+              </el-form-item>
+              <el-form-item v-if="exportForm.tagIds.length > 1" label="标签匹配">
+                <el-radio-group v-model="exportForm.tagMode">
+                  <el-radio value="ANY">命中任一标签</el-radio>
+                  <el-radio value="ALL">同时具备全部标签</el-radio>
+                </el-radio-group>
+              </el-form-item>
+              <el-form-item label="数据范围">
+                <el-checkbox v-model="exportForm.activeOnly">只导出在册人员</el-checkbox>
+                <div class="hint">取消勾选可导出含已迁出、已死亡的历史档案</div>
+              </el-form-item>
               <el-form-item label="导出字段">
                 <el-checkbox-group v-model="exportForm.fields">
                   <el-checkbox v-for="f in exportFields" :key="f.key" :value="f.key">{{ f.label }}</el-checkbox>
@@ -255,7 +280,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
-import { excelApi } from '@/api';
+import { excelApi, tagApi } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 import ImportTaskTable from '@/components/ImportTaskTable.vue';
 import { SPECIAL_TASK_TYPES } from '@/utils/importTask';
@@ -272,37 +297,42 @@ const kgAllTasks = ref<any[]>([]);
 const kgLoading = ref(false);
 const exportTasks = ref<any[]>([]);
 
-const exportFields = [
-  { key: 'person_no', label: '人员编号' },
-  { key: 'name', label: '姓名' },
-  { key: 'gender', label: '性别' },
-  { key: 'birth_date', label: '出生日期' },
-  { key: 'id_card', label: '身份证号' },
-  { key: 'phone', label: '手机号' },
-  { key: 'phone_backup', label: '备用手机号' },
-  { key: 'hukou_address', label: '户籍地址' },
-  { key: 'live_address', label: '实际居住地址' },
-  { key: 'grid_name', label: '所属网格' },
-  { key: 'family_name', label: '所属家庭' },
-  { key: 'status', label: '人员状态' },
-  { key: 'bank_account', label: '银行账号' },
-  { key: 'subsidy_amount', label: '发放金额' },
-  { key: 'disability_type', label: '残疾类别' },
-  { key: 'disability_level_label', label: '残疾等级' },
-  { key: 'disability_card', label: '残疾证号' },
-  { key: 'guardian_name', label: '监护人' },
-  { key: 'guardian_phone', label: '监护人手机' },
-  { key: 'family_condition', label: '家庭情况描述' },
-  { key: 'health_assessment', label: '身体评估结果' },
-  { key: 'is_party', label: '党员' },
-  { key: 'is_disabled', label: '残疾人' },
-  { key: 'is_extreme_poverty', label: '五保/特困' },
-  { key: 'is_low_income', label: '低保' },
-  { key: 'is_veteran', label: '退役军人' },
-  { key: 'is_preferential', label: '优抚对象' },
-  { key: 'tags', label: '全部标签' },
-];
-const exportForm = reactive({ fields: exportFields.map((f) => f.key) });
+/**
+ * 导出可选字段：**从后端取，不在前端硬编码**。
+ *
+ * 这里原先抄了一份字段表，与后端 EXPORT_FIELDS 已经漂移（少了所属村庄与全部标签），
+ * 用户勾不到这些列，但后端一直支持。现在 GET /excel/export-fields 是唯一来源。
+ */
+const exportFields = ref<{ key: string; label: string }[]>([]);
+
+/** 人员标签：导出按标签圈人时用（不选标签 = 导出全部人员） */
+const personTags = ref<any[]>([]);
+
+const exportForm = reactive({
+  fields: [] as string[],
+  /** 多选标签的 id 列表，后端接收逗号分隔字符串 */
+  tagIds: [] as number[],
+  /** ANY=命中任一（默认），ALL=同时具备全部 */
+  tagMode: 'ANY' as 'ANY' | 'ALL',
+  /** 默认只导在册：历史档案（迁出/死亡）通常不在导出诉求里 */
+  activeOnly: true,
+});
+
+/** 加载导出字段与人员标签；失败时提示，不阻塞页面其它页签 */
+async function loadExportMeta() {
+  try {
+    const [fields, tags] = await Promise.all([
+      excelApi.exportFields(),
+      tagApi.definitions({ pageSize: 200, objectType: 'PERSON' }),
+    ]);
+    exportFields.value = fields.data || [];
+    personTags.value = (tags.data.list || []).filter((t: any) => t.enabled === 1);
+    // 默认全选字段：用户点「导出」通常就是要完整一份
+    if (!exportForm.fields.length) exportForm.fields = exportFields.value.map((f) => f.key);
+  } catch {
+    ElMessage.error('导出字段加载失败，请稍后重试');
+  }
+}
 
 const STATUS_LABEL: Record<string, string> = { PENDING: '待处理', RUNNING: '处理中', SUCCESS: '成功', FAILED: '失败', PARTIAL: '部分成功' };
 const STATUS_TAG: Record<string, any> = { SUCCESS: 'success', FAILED: 'danger', PARTIAL: 'warning', RUNNING: 'primary', PENDING: 'info' };
@@ -487,10 +517,20 @@ async function downloadErrors(row: any) {
 }
 
 async function doExport() {
+  if (!exportForm.fields.length) { ElMessage.warning('请至少勾选一个导出字段'); return; }
   exporting.value = true;
   try {
-    const res: any = await excelApi.export({ ...exportForm });
-    ElMessage.success(`导出完成，共 ${res.data.total} 条`);
+    const res: any = await excelApi.export({
+      // 后端 fields 是字符串数组；tagIds 是逗号分隔字符串（两处口径不同，别混）
+      fields: exportForm.fields,
+      tagIds: exportForm.tagIds.length ? exportForm.tagIds.join(',') : undefined,
+      tagMode: exportForm.tagMode,
+      activeOnly: exportForm.activeOnly,
+    });
+    const scope = exportForm.tagIds.length
+      ? `（${exportForm.tagIds.length} 个标签${exportForm.tagMode === 'ALL' ? '，全部具备' : '，命中任一'}）`
+      : '';
+    ElMessage.success(`导出完成，共 ${res.data.total} 条${scope}`);
     loadExportTasks();
   } finally { exporting.value = false; }
 }
@@ -514,6 +554,7 @@ onMounted(() => {
   loadExportTasks();
   loadKgTypes();
   loadSpecialTypes();
+  loadExportMeta();
 });
 </script>
 

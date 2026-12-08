@@ -18,7 +18,6 @@
             <div class="ds-item"><span class="ds-num">{{ total }}</span><span class="ds-lbl">标签总数</span></div>
             <div class="ds-item"><span class="ds-num ok">{{ enabledCount }}</span><span class="ds-lbl">启用中</span></div>
             <div class="ds-item"><span class="ds-num muted">{{ total - enabledCount }}</span><span class="ds-lbl">已停用</span></div>
-            <div class="ds-item"><span class="ds-num warn">{{ sensitiveCount }}</span><span class="ds-lbl">敏感标签</span></div>
             <div class="ds-item ds-grow"><span class="ds-num">{{ categories.length }}</span><span class="ds-lbl">标签分类</span></div>
           </div>
 
@@ -94,10 +93,9 @@
             <el-table-column label="属性" min-width="140">
               <template #default="{ row }">
                 <div class="attr-cell">
-                  <el-tag v-if="row.is_sensitive" size="small" type="warning" effect="plain">敏感</el-tag>
                   <el-tag v-if="row.need_audit" size="small" type="info" effect="plain">需审核</el-tag>
                   <el-tag v-if="row.allow_duplicate" size="small" effect="plain">可重复</el-tag>
-                  <span v-if="!row.is_sensitive && !row.need_audit && !row.allow_duplicate" class="muted">—</span>
+                  <span v-if="!row.need_audit && !row.allow_duplicate" class="muted">—</span>
                 </div>
               </template>
             </el-table-column>
@@ -142,7 +140,6 @@
                     <el-tag size="small" effect="plain" :type="row.object_type === 'PERSON' ? 'primary' : 'success'">
                       {{ row.object_type === 'PERSON' ? '个人' : '家庭' }}
                     </el-tag>
-                    <el-tag v-if="row.is_sensitive" size="small" type="warning" effect="plain">敏感</el-tag>
                     <el-tag v-if="!row.enabled" size="small" type="info" effect="plain">停用</el-tag>
                   </div>
                   <div class="cvi-code mono">{{ row.code }}</div>
@@ -237,9 +234,8 @@
           <el-col :span="12"><el-form-item label="别名"><el-input v-model="form.alias" placeholder="如 五保户" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="标签颜色"><el-color-picker v-model="form.color" /></el-form-item></el-col>
           <el-col :span="24"><el-form-item label="标签说明"><el-input v-model="form.description" type="textarea" :rows="2" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="允许重复"><el-switch v-model="form.allowDuplicate" :active-value="1" :inactive-value="0" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="敏感标签"><el-switch v-model="form.isSensitive" :active-value="1" :inactive-value="0" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="需要审核"><el-switch v-model="form.needAudit" :active-value="1" :inactive-value="0" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="允许重复"><el-switch v-model="form.allowDuplicate" :active-value="1" :inactive-value="0" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="需要审核"><el-switch v-model="form.needAudit" :active-value="1" :inactive-value="0" /></el-form-item></el-col>
         </el-row>
       </el-form>
       <template #footer>
@@ -277,13 +273,12 @@ const VIEW_MODE_KEY = 'vp:tag:viewMode';
 const viewMode = ref<'table' | 'card'>((localStorage.getItem(VIEW_MODE_KEY) as 'table' | 'card') || 'table');
 watch(viewMode, (v) => localStorage.setItem(VIEW_MODE_KEY, v));
 const formVisible = ref(false);
-const form = reactive<any>({ id: null, name: '', code: '', categoryId: null, objectType: 'PERSON', alias: '', color: '#3978F6', description: '', allowDuplicate: 0, isSensitive: 0, needAudit: 0, isSystem: false });
+const form = reactive<any>({ id: null, name: '', code: '', categoryId: null, objectType: 'PERSON', alias: '', color: '#3978F6', description: '', allowDuplicate: 0, needAudit: 0, isSystem: false });
 
 function actionLabel(a: string) { return { ADD: '添加', REMOVE: '移除', DISABLE: '停用', ENABLE: '启用' }[a] || a; }
 
 /** 概览统计：基于当前筛选结果计算 */
 const enabledCount = computed(() => list.value.filter((r: any) => r.enabled).length);
-const sensitiveCount = computed(() => list.value.filter((r: any) => r.is_sensitive).length);
 
 /** 卡片视图：按分类分组展示 */
 const groupedList = computed(() => {
@@ -317,8 +312,8 @@ async function load() {
   } finally { loading.value = false; }
 }
 function doSearch() { query.page = 1; load(); }
-function openCreate() { Object.assign(form, { id: null, name: '', code: '', categoryId: categories.value[0]?.id || null, objectType: 'PERSON', alias: '', color: '#3978F6', description: '', allowDuplicate: 0, isSensitive: 0, needAudit: 0, isSystem: false }); formVisible.value = true; }
-function openEdit(row: any) { Object.assign(form, { id: row.id, name: row.name, code: row.code, categoryId: row.category_id, objectType: row.object_type, alias: row.alias || '', color: row.color, description: row.description || '', allowDuplicate: row.allow_duplicate, isSensitive: row.is_sensitive, needAudit: row.need_audit, isSystem: !!row.is_system }); formVisible.value = true; }
+function openCreate() { Object.assign(form, { id: null, name: '', code: '', categoryId: categories.value[0]?.id || null, objectType: 'PERSON', alias: '', color: '#3978F6', description: '', allowDuplicate: 0, needAudit: 0, isSystem: false }); formVisible.value = true; }
+function openEdit(row: any) { Object.assign(form, { id: row.id, name: row.name, code: row.code, categoryId: row.category_id, objectType: row.object_type, alias: row.alias || '', color: row.color, description: row.description || '', allowDuplicate: row.allow_duplicate, needAudit: row.need_audit, isSystem: !!row.is_system }); formVisible.value = true; }
 async function saveForm() {
   if (!form.name || !form.code) { ElMessage.warning('请填写名称和编码'); return; }
   saving.value = true;
