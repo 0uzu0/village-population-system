@@ -101,8 +101,10 @@ export async function syncPersonTags(
   }
 
   // 移除：当前有、新列表里没有 → 置为 INACTIVE（保留历史，不物理删除）
+  const removedIds: number[] = [];
   for (const tagId of current) {
     if (next.has(tagId)) continue;
+    removedIds.push(tagId);
     await conn.query(
       `UPDATE person_tag SET status = 'INACTIVE', expire_date = CURDATE()
        WHERE person_id = ? AND tag_id = ? AND status = 'ACTIVE'`,
@@ -115,8 +117,10 @@ export async function syncPersonTags(
   }
 
   // 新增：新列表里有、当前没有生效记录 → 插入 ACTIVE
+  const addedIds: number[] = [];
   for (const tagId of next) {
     if (current.has(tagId)) continue;
+    addedIds.push(tagId);
     await conn.query(
       `INSERT INTO person_tag (person_id, tag_id, status, created_by)
        SELECT ?, ?, 'ACTIVE', ? FROM DUAL
@@ -126,6 +130,33 @@ export async function syncPersonTags(
     await conn.query(
       `INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id) VALUES ('PERSON', ?, ?, 'ADD', ?)`,
       [personId, tagId, userId]
+    );
+  }
+
+  // 确有增删时落一条汇总 person_change_log（change_type='TAG'）：
+  // 工作台「近期人口档案变更」直查 person_change_log，此前只写 tag_change_log
+  // 导致编辑表单里改标签在首页完全不可见。一次同步一条，不按标签拆行刷屏。
+  if (removedIds.length || addedIds.length) {
+    const changedIds = [...removedIds, ...addedIds];
+    const rows = (await conn.query(
+      `SELECT id, name FROM tag_definition WHERE id IN (${changedIds.map(() => '?').join(',')})`,
+      changedIds
+    )) as any[];
+    const nameById = new Map<number, string>((rows?.[0] ?? []).map((r: any) => [Number(r.id), String(r.name)]));
+    const parts: string[] = [];
+    if (addedIds.length) {
+      const names = addedIds.map((id) => nameById.get(Number(id)) ?? '未知标签').join('、').slice(0, 100);
+      parts.push(`添加标签「${names}」`);
+    }
+    if (removedIds.length) {
+      const names = removedIds.map((id) => nameById.get(Number(id)) ?? '未知标签').join('、').slice(0, 100);
+      parts.push(`移除标签「${names}」`);
+    }
+    const names = [...addedIds, ...removedIds].map((id) => nameById.get(Number(id)) ?? '未知标签').join('、').slice(0, 200);
+    await conn.query(
+      `INSERT INTO person_change_log (person_id, field_name, new_value, change_type, reason, operator_id)
+       VALUES (?, 'tags', ?, 'TAG', ?, ?)`,
+      [personId, names, parts.join('；'), userId]
     );
   }
 }

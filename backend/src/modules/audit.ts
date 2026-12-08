@@ -122,7 +122,9 @@ router.get('/export', requirePermission('audit:view'), async (req: Request, res:
 
 /** 字典查询 */
 router.get('/dicts/:type', requirePermission('dashboard:view'), async (req: Request, res: Response) => {
-  const rows = await query<any>('SELECT dict_label, dict_value, sort FROM sys_dict WHERE dict_type = ? AND enabled = 1 ORDER BY sort', [req.params.type]);
+  // dict_type 必须返回：系统设置的数据字典表格有「字典类型」列，
+  // 之前只查 label/value/sort，该列永远是空的（前端按类型聚合展示需要它）
+  const rows = await query<any>('SELECT dict_type, dict_label, dict_value, sort FROM sys_dict WHERE dict_type = ? AND enabled = 1 ORDER BY sort', [req.params.type]);
   return ok(res, rows);
 });
 

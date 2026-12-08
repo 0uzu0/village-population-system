@@ -336,6 +336,117 @@ router.post('/', requirePermission('person:create'), idempotent('CREATE_PERSON')
   return ok(res, { id: newId, personNo }, '新增成功');
 });
 
+/**
+ * 标签变更同时落一条 person_change_log（change_type='TAG'）。
+ *
+ * 此前标签增删只写 tag_change_log，工作台「近期人口档案变更」直查
+ * person_change_log，所以打标/移标在首页完全看不到（用户反馈）。
+ * 一次动作落一条汇总行，避免批量操作把首页 10 条额度刷爆。
+ */
+async function logTagChangeToPerson(
+  db: { query: (sql: string, params?: any[]) => Promise<any> },
+  personId: number,
+  action: 'ADD' | 'REMOVE' | 'BATCH_ADD' | 'BATCH_REMOVE',
+  tagNames: string[],
+  userId: number,
+) {
+  if (!tagNames.length) return;
+  const names = tagNames.join('、').slice(0, 200);
+  const prefix = { ADD: '添加标签', REMOVE: '移除标签', BATCH_ADD: '批量添加标签', BATCH_REMOVE: '批量移除标签' }[action];
+  await db.query(
+    `INSERT INTO person_change_log (person_id, field_name, new_value, change_type, reason, operator_id)
+     VALUES (?, 'tags', ?, 'TAG', ?, ?)`,
+    [personId, names, `${prefix}「${names}」`, userId]
+  );
+}
+
+/** 编辑自动生成变更原因：字段 → 中文名（changeReason 是用户手填的，不参与） */
+const EDIT_FIELDS: Array<{ key: string; col: string; label: string }> = [
+  { key: 'name', col: 'name', label: '姓名' },
+  { key: 'formerName', col: 'former_name', label: '曾用名' },
+  { key: 'gender', col: 'gender', label: '性别' },
+  { key: 'phone', col: 'phone', label: '电话号码' },
+  { key: 'phoneBackup', col: 'phone_backup', label: '备用电话' },
+  { key: 'idCard', col: 'id_card', label: '身份证号' },
+  { key: 'hukouAddress', col: 'hukou_address', label: '户籍地址' },
+  { key: 'liveAddress', col: 'live_address', label: '居住地址' },
+  { key: 'village', col: 'village', label: '所属村' },
+  { key: 'gridId', col: 'grid_id', label: '网格' },
+  { key: 'familyId', col: 'family_id', label: '家庭归属' },
+  { key: 'relation', col: 'relation', label: '与户主关系' },
+  { key: 'remark', col: 'remark', label: '备注' },
+  { key: 'bankAccount', col: 'bank_account', label: '银行账户' },
+  { key: 'familyCondition', col: 'family_condition', label: '家庭情况' },
+  { key: 'healthAssessment', col: 'health_assessment', label: '健康评估' },
+  { key: 'birthDate', col: 'birth_date', label: '出生日期' },
+  { key: 'subsidyAmount', col: 'subsidy_amount', label: '发放金额' },
+];
+
+const normVal = (v: any) => (v === '' || v === undefined ? null : v === null ? null : String(v));
+
+/** DATE 列（mysql2 返回本地时区 Date）格式化成 YYYY-MM-DD 再比较，避免时区偏移差一天 */
+const fmtDateVal = (v: any): string | null => {
+  if (v === null || v === undefined || v === '') return null;
+  if (v instanceof Date) {
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())}`;
+  }
+  return String(v).slice(0, 10);
+};
+
+/**
+ * 编辑人员自动生成变更原因（用户反馈：变更原因应随改动数据生成，
+ * 比如「家庭住址变更、电话号码变更」）。用户自己填了 changeReason 时
+ * 仍以用户的为准；没填才用自动描述。
+ */
+function buildEditChangeReason(
+  body: any,
+  existing: any,
+  identity: { gender?: string | null },
+  existingDisability: any,
+): { reason: string; fields: string } {
+  const changedLabels: string[] = [];
+  const changedCols: string[] = [];
+  for (const f of EDIT_FIELDS) {
+    if (body[f.key] === undefined) continue;
+    let changed: boolean;
+    if (f.key === 'birthDate') {
+      changed = fmtDateVal(body.birthDate) !== fmtDateVal(existing.birth_date);
+    } else {
+      changed = normVal(body[f.key]) !== normVal(existing[f.col]);
+    }
+    if (!changed) continue;
+    changedLabels.push(f.label);
+    changedCols.push(f.col);
+  }
+  // 身份证能解析出性别而表单没显式传时，prepareIdentity 派生的性别也可能变
+  if (body.gender === undefined && identity.gender !== undefined && identity.gender !== existing.gender) {
+    changedLabels.push('性别');
+    changedCols.push('gender');
+  }
+  // 残疾专项档案：逐字段对比，全空=无档案
+  if (body.disability !== undefined) {
+    const d = body.disability || {};
+    const dVal = [d.disabilityType, d.disabilityLevel, d.disabilityCard, d.guardianName, d.guardianPhone, d.remark];
+    const hasValue = dVal.some((v: any) => v !== null && v !== undefined && v !== '');
+    const old = existingDisability;
+    const disabilityChanged = hasValue
+      ? !old || dVal.some((v: any, i: number) => {
+          const cols = ['disability_type', 'disability_level', 'disability_card', 'guardian_name', 'guardian_phone', 'remark'];
+          return normVal(v) !== normVal(old[cols[i]]);
+        })
+      : !!old;
+    if (disabilityChanged) {
+      changedLabels.push('残疾信息');
+      changedCols.push('disability');
+    }
+  }
+  return {
+    reason: changedLabels.map((l) => `${l}变更`).join('、') || '资料更新',
+    fields: changedCols.join(',').slice(0, 64) || 'multiple',
+  };
+}
+
 /** 编辑人员 */
 router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON'), async (req: Request, res: Response) => {
   const id = Number(req.params.id);
@@ -361,6 +472,11 @@ router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON')
     phone: body.phone ? body.phone : undefined,
     phoneBackup: body.phoneBackup ? body.phoneBackup : undefined,
   });
+
+  // 自动变更原因要对比残疾档案新旧值：只在表单带了 disability 时才查这一行
+  const existingDisability = body.disability !== undefined
+    ? await queryOne<any>('SELECT * FROM person_disability WHERE person_id = ?', [id])
+    : null;
 
   if (identity.id_card) {
     const dup = await queryOne<any>('SELECT id FROM person WHERE id_card = ? AND id <> ?', [identity.id_card, id]);
@@ -465,10 +581,14 @@ router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON')
     }
 
     if (hasFieldChanges) {
+      // 变更原因自动生成：对比新旧值产出「户籍地址变更、电话号码变更」式描述；
+      // 用户手填了 changeReason 时以用户为准。field_name 记录实际变更的列，
+      // 工作台与详情页时间线可以按字段区分展示。
+      const { reason: autoReason, fields } = buildEditChangeReason(body, existing, identity, existingDisability);
       await conn.query(
-        `INSERT INTO person_change_log (person_id, change_type, reason, operator_id)
-         VALUES (?, 'UPDATE', ?, ?)`,
-        [id, body.changeReason || null, req.user!.id]
+        `INSERT INTO person_change_log (person_id, field_name, change_type, reason, operator_id)
+         VALUES (?, ?, 'UPDATE', ?, ?)`,
+        [id, fields, body.changeReason?.trim() || autoReason, req.user!.id]
       );
     }
   });
@@ -874,6 +994,8 @@ router.post('/:id/tags', requirePermission('tag:manage'), idempotent('ADD_PERSON
     `INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id, remark) VALUES ('PERSON', ?, ?, 'ADD', ?, ?)`,
     [id, body.tagId, req.user!.id, body.basis || null]
   );
+  // 同步落一条 person_change_log（change_type='TAG'）：工作台「近期人口档案变更」才看得到
+  await logTagChangeToPerson(pool, id, 'ADD', [tag.name], req.user!.id);
   return ok(res, null, '标签已添加');
 });
 
@@ -883,11 +1005,14 @@ router.delete('/:id/tags/:linkId', requirePermission('tag:manage'), async (req: 
   const linkId = Number(req.params.linkId);
   const link = await queryOne<any>('SELECT * FROM person_tag WHERE id = ? AND person_id = ?', [linkId, id]);
   if (!link) throw new AppError('标签关联不存在', 404, 'NOT_FOUND');
+  const tagRow = await queryOne<any>('SELECT name FROM tag_definition WHERE id = ?', [link.tag_id]);
   await execute(`UPDATE person_tag SET status = 'INACTIVE', expire_date = CURDATE() WHERE id = ?`, [linkId]);
   await execute(
     `INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id, remark) VALUES ('PERSON', ?, ?, 'REMOVE', ?, ?)`,
     [id, link.tag_id, req.user!.id, '移除标签']
   );
+  // 同步落一条 person_change_log：首页近期变更可见
+  await logTagChangeToPerson(pool, id, 'REMOVE', [tagRow?.name ?? '未知标签'], req.user!.id);
   return ok(res, null, '标签已移除');
 });
 
@@ -917,6 +1042,12 @@ router.post('/batch-tags', requirePermission('tag:manage'), async (req: Request,
     );
     for (const r of rows) statusById.set(Number(r.id), String(r.status));
   }
+  // 标签名一次性载入：每人落一条 person_change_log 汇总行要用（首页近期变更可见）
+  const tagNameRows = await query<any>(
+    `SELECT id, name FROM tag_definition WHERE id IN (${tagIds.map(() => '?').join(',')})`,
+    tagIds
+  );
+  const tagNameById = new Map<number, string>(tagNameRows.map((r: any) => [Number(r.id), String(r.name)]));
 
   await withTransaction(async (conn) => {
     // 标签互斥（数据驱动）：同一批里同组只留优先级最高的一枚，再按每个人的
@@ -966,6 +1097,16 @@ router.post('/batch-tags', requirePermission('tag:manage'), async (req: Request,
         await conn.query(
           `INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id) VALUES ('PERSON', ?, ?, ?, ?)`,
           [pid, tagId, action, req.user!.id]
+        );
+      }
+      // 每人一条汇总行进 person_change_log（批量 5 人 × 3 标签只占首页 5 条，不刷爆 10 条额度）
+      if (personTagIds.length) {
+        await logTagChangeToPerson(
+          conn,
+          pid,
+          action === 'ADD' ? 'BATCH_ADD' : 'BATCH_REMOVE',
+          personTagIds.map((tid) => tagNameById.get(Number(tid)) ?? '未知标签'),
+          req.user!.id
         );
       }
     }
