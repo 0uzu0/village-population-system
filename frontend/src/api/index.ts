@@ -194,11 +194,8 @@ export const qualityApi = {
   batchPreview: (data: ApiPayload) => post('/quality/batch-preview', data),
 };
 
-// ===== 报表中心 =====
+// ===== 月度快照（系统设置 → 月度快照；原报表中心已下线） =====
 export const reportApi = {
-  templates: () => get('/reports/templates'),
-  /** 返回 xlsx 二进制（用 responseType: 'blob'） */
-  export: (data: ApiPayload) => request.post('/reports/export', data, { responseType: 'blob' }),
   monthly: (month?: string) => get('/reports/monthly', month ? { month } : undefined),
   monthlyList: (limit = 12) => get('/reports/monthly/list', { limit }),
   monthlySnapshot: (data: ApiPayload) => post('/reports/monthly/snapshot', data),

@@ -6,6 +6,7 @@ import { hashPassword } from './utils/crypto';
 import { markStaleImportTasks } from './services/importTask';
 import { checkSystemTags } from './services/systemTagHealth';
 import { mcpConfigWarnings } from './modules/mcp/config';
+import { scheduleMonthlySnapshot } from './modules/reports';
 import { logger } from './utils/logger';
 
 // 致命异常立即退出：未被路由层捕获的 Promise 拒绝会导致进程带病运行，
@@ -72,6 +73,9 @@ async function main(): Promise<void> {
   for (const warning of mcpConfigWarnings()) {
     logger.warn('mcp-config-unrecognized', { message: warning });
   }
+
+  // 月度自动快照：默认每月最后一天 23:30 生成上月快照（REPORT_AUTO_SNAPSHOT=0 关闭）
+  scheduleMonthlySnapshot();
 
   const app = createApp();
   const server = app.listen(env.port, () => {

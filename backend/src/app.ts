@@ -25,7 +25,7 @@ import fileModule from './modules/file';
 // 数据质量看板：九类数据问题的计数与待修列表。判定口径与人口列表共用同一份 SQL，
 // 否则会出现「看板说 12 人缺身份证、点进去只有 9 人」这类对不上的情况。
 import qualityModule from './modules/quality';
-// 报表中心：固定口径的成册结果（低保花名册/残疾台账/老人名单等）与月度快照
+// 月度统计快照：原报表中心已下线，只保留月度快照（界面入口：系统设置 → 月度快照）
 import reportsModule from './modules/reports';
 // 状态联动规则（人员状态变更 → 标签启停）的管理端配置入口
 import statusRulesModule from './modules/statusRules';

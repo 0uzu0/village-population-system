@@ -5,27 +5,29 @@ import { authMiddleware } from '../middleware/auth';
 import { requirePermission } from '../middleware/rbac';
 import { ok } from '../utils/response';
 import { activeSql } from '../utils/personStatus';
-import { activeFamilySql, activeMemberCountSql } from '../utils/familySql';
+import { activeFamilySql } from '../utils/familySql';
 import { FOCUS_GROUPS, allFocusTagCodes } from '../utils/focusGroups';
-import { calcAge, ELDERLY_MIN_AGE, MINOR_MAX_AGE } from '../utils/age';
-import { dateTimeCN, formatDateOrEmpty, today } from '../utils/date';
-import { disabilityLevelLabel } from '../utils/disability';
-import { streamPersonRecords, sendXlsx, ExportParams } from './excel/export';
+import { ELDERLY_MIN_AGE, MINOR_MAX_AGE } from '../utils/age';
+import { dateTimeCN } from '../utils/date';
+import { writeAudit } from '../middleware/audit';
+import { logger } from '../utils/logger';
 
 /**
- * 报表中心：内置模板花名册导出 + 月度统计快照。
+ * 月度统计快照（界面入口：系统设置 → 月度快照）。
  *
- * ## 为什么筛选条件不在这里再写一遍
- *
- * 人员类报表的筛选必须与「人口档案列表 / Excel 导出」完全同口径，否则用户会遇到
- * 「筛完导出是另一批人」——这个坑在 export.ts 里已经用 buildExportWhere 统一过一次，
- * 这里直接复用 streamPersonRecords，只是把「字段 key → 单元格」换成「报表列 → 单元格」。
+ * 原报表中心（模板花名册导出 / 一户一档汇总）已下线：明细导出由人口档案
+ * 列表导出与 Excel 导入导出页覆盖，这里只保留月度快照的生成与查询。
  *
  * ## 为什么指标口径全部取自 utils
  *
  * 在册 = activeSql()、在册户 = activeFamilySql()、人群 = FOCUS_GROUPS。
  * 任何一处手写 `status = 'NORMAL'` 或硬编码标签 code，都会在口径调整时静默失准，
  * 所以本文件只保留「指标 key → 中文名 → 用哪个现成口径」的映射。
+ *
+ * ## 自动快照
+ *
+ * 默认每月最后一天 23:30 自动生成「上一个自然月」的快照（见 scheduleMonthlySnapshot），
+ * 由 src/index.ts 在启动时武装；REPORT_AUTO_SNAPSHOT=0 可显式关闭。
  */
 
 const router = Router();
@@ -73,8 +75,8 @@ const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const monthSchema = z.string().regex(MONTH_RE, '月份格式应为 YYYY-MM');
 
 /** 上一个月（YYYY-MM）。先归到 1 号再减月，避免 3 月 31 日回退成 2 月 31 日那种溢出 */
-function lastMonth(): string {
-  const d = new Date();
+export function lastMonth(now: Date = new Date()): string {
+  const d = new Date(now);
   d.setDate(1);
   d.setMonth(d.getMonth() - 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -211,262 +213,92 @@ async function loadSnapshot(month: string): Promise<{ metrics: Record<string, nu
   return { metrics, snapshotAt: latest ? dateTimeCN(new Date(latest)) : null };
 }
 
-// ===== 报表模板 =====
-
-type TemplateKey = 'LOW_INCOME' | 'DISABILITY' | 'ELDERLY_60' | 'FOCUS_ALL' | 'HOUSEHOLD';
-
-interface ReportColumn {
-  label: string;
-  value: (row: any) => unknown;
+/**
+ * 把某月指标写入快照表。
+ * ON DUPLICATE KEY UPDATE 保证重复生成不会写重复行（唯一键 uk_rms(month, metric)），
+ * 所以「手动补快照」和「自动快照」可以放心地对同一个月互相覆盖——后写的赢。
+ */
+async function saveSnapshot(month: string, metrics: Record<string, number>): Promise<void> {
+  const params: any[] = [];
+  for (const m of METRICS) params.push(month, m.key, metrics[m.key] ?? 0);
+  // 更新子句单独放一个字符串常量：它里面的 VALUES(value) 若与上面的 INSERT 模板写在同一段
+  // 字符串里，test/sql-shape.test.ts 会把它当成行模板去比对列数（3 列 vs 1 值）而误报。
+  const onDup = 'ON DUPLICATE KEY UPDATE value = VALUES(value)';
+  await execute(
+    `INSERT INTO report_monthly_snapshot (month, metric, value)
+     VALUES ${METRICS.map(() => '(?, ?, ?)').join(', ')}
+     ${onDup}`,
+    params
+  );
 }
 
-interface ReportTemplate {
-  key: TemplateKey;
-  name: string;
-  description: string;
-  /** 人员类模板的人群口径：单个分组 code；FOCUS_ALL 用 allFocusTags 表示全部 */
-  focusGroupCode?: string;
-  allFocusTags?: boolean;
-  /** 年龄类模板的年龄下限（取 utils/age 常量，与人口档案筛选同口径） */
-  minAge?: number;
-  columns: ReportColumn[];
-}
+// ===== 自动快照调度 =====
 
-const genderText = (v: unknown): string => (v === 'MALE' ? '男' : v === 'FEMALE' ? '女' : '');
-const text = (v: unknown): string => (v == null ? '' : String(v));
+/** 自动快照时刻：每月最后一天的 23:30（服务器本地时区） */
+const AUTO_SNAPSHOT_HOUR = 23;
+const AUTO_SNAPSHOT_MINUTE = 30;
 
 /**
- * 一个人命中的重点人群中文名（按 FOCUS_GROUPS 定义顺序，用「、」连接）。
- * 年龄类分组没有标签编码，按年龄区间判断；身份类分组按 ACTIVE 标签判断。
+ * 下一次自动快照时间：本月最后一天 23:30；已经过了就顺延到下月最后一天。
+ * new Date(y, 12, ...) 会自然滚到次年 1 月，所以 12 月不需要特判。
  */
-function matchedFocusLabels(row: any): string[] {
-  const codes = String(row.tag_codes ?? '')
-    .split(',')
-    .filter((s) => s !== '');
-  const age = calcAge(row.birth_date);
-  const labels: string[] = [];
-  for (const g of FOCUS_GROUPS) {
-    const hitTag = g.tagCodes.some((c) => codes.includes(c));
-    const isAge = g.minAge !== undefined || g.maxAge !== undefined;
-    const hitAge =
-      isAge &&
-      age !== null &&
-      (g.minAge === undefined || age >= g.minAge) &&
-      (g.maxAge === undefined || age <= g.maxAge);
-    if (hitTag || hitAge) labels.push(g.label);
+export function nextAutoSnapshotRun(now: Date = new Date()): Date {
+  const runAt = (y: number, mo: number) =>
+    new Date(y, mo, new Date(y, mo + 1, 0).getDate(), AUTO_SNAPSHOT_HOUR, AUTO_SNAPSHOT_MINUTE, 0, 0);
+  const candidate = runAt(now.getFullYear(), now.getMonth());
+  return candidate > now ? candidate : runAt(now.getFullYear(), now.getMonth() + 1);
+}
+
+let autoSnapshotArmed = false;
+
+/**
+ * 武装月度自动快照：到点后生成「刚结束的那个月」的快照，再排下一个月。
+ * 由 src/index.ts 在启动时调用；进程重启后重新武装，天然自愈。
+ * setTimeout 加 unref：不阻止测试进程与优雅关闭退出。
+ */
+export function scheduleMonthlySnapshot(): void {
+  if (process.env.REPORT_AUTO_SNAPSHOT === '0') {
+    logger.info('auto-snapshot-disabled', { reason: 'REPORT_AUTO_SNAPSHOT=0' });
+    return;
   }
-  return labels;
-}
+  if (autoSnapshotArmed) return; // app 多次创建 / 热重载时只武装一次
+  autoSnapshotArmed = true;
 
-const TEMPLATES: ReportTemplate[] = [
-  {
-    key: 'LOW_INCOME',
-    name: '低保人员花名册',
-    description: '持有「低保对象」标签的在册人员',
-    focusGroupCode: 'LOW_INCOME_PERSON',
-    columns: [
-      { label: '姓名', value: (r) => text(r.name) },
-      { label: '性别', value: (r) => genderText(r.gender) },
-      { label: '出生日期', value: (r) => formatDateOrEmpty(r.birth_date) },
-      { label: '身份证号', value: (r) => text(r.id_card) },
-      { label: '手机号', value: (r) => text(r.phone) },
-      { label: '所属村庄', value: (r) => text(r.village) },
-      { label: '所属网格', value: (r) => text(r.grid_name) },
-      { label: '所属家庭', value: (r) => text(r.family_name) },
-      { label: '与户主关系', value: (r) => text(r.relation) },
-    ],
-  },
-  {
-    key: 'DISABILITY',
-    name: '残疾人员台账',
-    description: '持有「残疾人」标签的在册人员，含残疾等级与监护人',
-    focusGroupCode: 'DISABLED_PERSON',
-    columns: [
-      { label: '姓名', value: (r) => text(r.name) },
-      { label: '性别', value: (r) => genderText(r.gender) },
-      { label: '出生日期', value: (r) => formatDateOrEmpty(r.birth_date) },
-      { label: '身份证号', value: (r) => text(r.id_card) },
-      { label: '残疾类别', value: (r) => text(r.disability_type) },
-      { label: '残疾等级', value: (r) => disabilityLevelLabel(r.disability_level) },
-      { label: '残疾证号', value: (r) => text(r.disability_card) },
-      { label: '监护人', value: (r) => text(r.guardian_name) },
-      { label: '监护人手机', value: (r) => text(r.guardian_phone) },
-      { label: '所属村庄', value: (r) => text(r.village) },
-    ],
-  },
-  {
-    key: 'ELDERLY_60',
-    name: '60岁以上老人名单',
-    description: '按出生日期推算年龄满 60 周岁的在册人员',
-    minAge: ELDERLY_MIN_AGE,
-    columns: [
-      { label: '姓名', value: (r) => text(r.name) },
-      { label: '性别', value: (r) => genderText(r.gender) },
-      { label: '出生日期', value: (r) => formatDateOrEmpty(r.birth_date) },
-      { label: '年龄', value: (r) => calcAge(r.birth_date) ?? '' },
-      { label: '身份证号', value: (r) => text(r.id_card) },
-      { label: '手机号', value: (r) => text(r.phone) },
-      { label: '所属村庄', value: (r) => text(r.village) },
-      { label: '所属网格', value: (r) => text(r.grid_name) },
-    ],
-  },
-  {
-    key: 'FOCUS_ALL',
-    name: '重点人群汇总',
-    description: '持有任一重点人群标签的在册人员，一人一行',
-    allFocusTags: true,
-    columns: [
-      { label: '姓名', value: (r) => text(r.name) },
-      { label: '所属村庄', value: (r) => text(r.village) },
-      { label: '人群类别', value: (r) => matchedFocusLabels(r).join('、') },
-    ],
-  },
-  {
-    key: 'HOUSEHOLD',
-    name: '一户一档汇总',
-    description: '在册家庭一户一行，家庭人数只统计在册成员',
-    // 家庭表没有户籍地址列，取户主的户籍地址，没有户主时退回家庭地址
-    columns: [
-      { label: '户号', value: (f) => text(f.family_no) },
-      { label: '户主', value: (f) => text(f.head_name) },
-      { label: '家庭人数', value: (f) => Number(f.member_count ?? 0) },
-      { label: '所属村庄', value: (f) => text(f.village) },
-      { label: '所属网格', value: (f) => text(f.grid_name) },
-      { label: '户籍地址', value: (f) => text(f.hukou_address || f.address) },
-    ],
-  },
-];
-
-const TEMPLATE_MAP = new Map<string, ReportTemplate>(TEMPLATES.map((t) => [t.key, t]));
-
-const exportBodySchema = z.object({
-  template: z.enum(['LOW_INCOME', 'DISABILITY', 'ELDERLY_60', 'FOCUS_ALL', 'HOUSEHOLD']),
-  keyword: z.string().optional(),
-  /** 村庄多选（逗号分隔），与人员列表同口径 */
-  villages: z.string().max(512).optional(),
-  gridId: z.coerce.number().optional(),
-  familyId: z.coerce.number().optional(),
-  gender: z.string().optional(),
-  status: z.string().optional(),
-  activeOnly: z.boolean().optional().default(true),
-});
-
-type ExportBody = z.infer<typeof exportBodySchema>;
-
-/** 标签编码 → tag_definition.id 列表（buildExportWhere 的 tagIds 用的是 id） */
-async function resolveTagIds(codes: string[]): Promise<string | null> {
-  if (!codes.length) return '';
-  const rows = await query<any>('SELECT id FROM tag_definition WHERE code IN (?)', [codes]);
-  // 编码一个都不存在（标签被下线）：返回 null 让调用方出空表，而不是退化成「不筛选」导出全量
-  if (!rows.length) return null;
-  return rows.map((r: any) => String(r.id)).join(',');
-}
-
-function templateTagCodes(tpl: ReportTemplate): string[] {
-  if (tpl.allFocusTags) return allFocusTagCodes();
-  if (tpl.focusGroupCode) return tagCodesOf(tpl.focusGroupCode);
-  return [];
-}
-
-/** 按模板产出表头与行（家庭类查 family，人员类走 export.ts 的同一套筛选） */
-async function buildTemplateRows(tpl: ReportTemplate, body: ExportBody): Promise<{ headers: string[]; rows: any[][] }> {
-  const headers = tpl.columns.map((c) => c.label);
-  const rows: any[][] = [];
-
-  if (tpl.key === 'HOUSEHOLD') {
-    const where: string[] = [activeFamilySql('f')];
-    const params: any[] = [];
-    const villages = (body.villages ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s !== '');
-    if (villages.length) {
-      where.push(`hp.village IN (${villages.map(() => '?').join(',')})`);
-      params.push(...villages);
-    }
-    if (body.gridId) {
-      where.push('f.grid_id = ?');
-      params.push(body.gridId);
-    }
-    const fams = await query<any>(
-      `SELECT f.family_no, f.address, g.name AS grid_name,
-              hp.name AS head_name, hp.village, hp.hukou_address,
-              ${activeMemberCountSql('f')} AS member_count
-         FROM family f
-         LEFT JOIN grid g ON g.id = f.grid_id
-         LEFT JOIN person hp ON hp.id = f.head_person_id
-        WHERE ${where.join(' AND ')}
-        ORDER BY f.family_no`,
-      params
-    );
-    for (const f of fams) rows.push(tpl.columns.map((c) => c.value(f)));
-    return { headers, rows };
-  }
-
-  const exportParams: ExportParams = {
-    keyword: body.keyword,
-    villages: body.villages,
-    gridId: body.gridId,
-    familyId: body.familyId,
-    gender: body.gender,
-    status: body.status,
-    activeOnly: body.activeOnly,
-    tagMode: 'ANY',
+  const arm = (): void => {
+    const next = nextAutoSnapshotRun();
+    const delay = Math.max(0, next.getTime() - Date.now());
+    logger.info('auto-snapshot-scheduled', { at: next.toISOString(), inMinutes: Math.round(delay / 60000) });
+    const timer = setTimeout(() => {
+      void (async () => {
+        // 到点时刚结束的月份就是 lastMonth()，与手动快照共用同一口径
+        const month = lastMonth();
+        try {
+          const metrics = await computeMetrics(month);
+          await saveSnapshot(month, metrics);
+          await writeAudit({ username: 'system', action: 'report:auto-snapshot', request: { month }, result: 'SUCCESS' });
+          logger.info('auto-snapshot-done', { month });
+        } catch (err) {
+          // 快照失败不影响服务：记审计与日志，下月到点继续
+          await writeAudit({ username: 'system', action: 'report:auto-snapshot', request: { month }, result: 'FAIL' });
+          logger.error('auto-snapshot-failed', { month, message: err instanceof Error ? err.message : String(err) });
+        } finally {
+          arm();
+        }
+      })();
+    }, delay);
+    timer.unref();
   };
-  if (tpl.minAge !== undefined) {
-    exportParams.minAge = tpl.minAge;
-  } else {
-    const tagIds = await resolveTagIds(templateTagCodes(tpl));
-    if (tagIds === null) return { headers, rows };
-    exportParams.tagIds = tagIds;
-  }
-
-  await streamPersonRecords(exportParams, (batch) => {
-    for (const r of batch) rows.push(tpl.columns.map((c) => c.value(r)));
-  });
-  return { headers, rows };
+  arm();
 }
 
-// ===== 路由（挂载在 /api/reports，路径不再带 /reports 前缀） =====
-
-/** 模板清单：前端「报表中心」用 name + description 渲染卡片，fields 是导出表头 */
-router.get('/templates', requirePermission('report:view'), async (_req: Request, res: Response) => {
-  return ok(res, {
-    list: TEMPLATES.map((t) => ({
-      key: t.key,
-      name: t.name,
-      description: t.description,
-      fields: t.columns.map((c) => c.label),
-    })),
-  });
-});
-
-/**
- * 按模板导出 xlsx。
- * 直接回二进制、不落盘也不建 export_task：报表是「当场下载」，没有异步任务的必要，
- * 也就不该在导出记录里留下一个永远没人下载的任务。
- */
-router.post('/export', requirePermission('report:view'), async (req: Request, res: Response) => {
-  const body = exportBodySchema.parse(req.body ?? {});
-  const tpl = TEMPLATE_MAP.get(body.template)!;
-  const { headers, rows } = await buildTemplateRows(tpl, body);
-
-  const stamp = today().replace(/-/g, '');
-  // 文件名沿用既有约定：ASCII 兜底名就是 URL 编码后的模板名，现代客户端再按 filename* 取中文
-  const asciiName = `${encodeURIComponent(tpl.name)}-${stamp}.xlsx`;
-  await sendXlsx(res, `${tpl.name}-${stamp}.xlsx`, rows, [], {
-    headers,
-    sheetName: tpl.name,
-    asciiName,
-  });
-});
+// ===== 路由（挂载在 /api/reports，供「系统设置 → 月度快照」页签调用） =====
 
 const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(36).default(12),
 });
 
-/** 近 N 个月的快照列表（趋势图用），只返回表里已存的月份 */
-router.get('/monthly/list', requirePermission('report:view'), async (req: Request, res: Response) => {
+/** 近 N 个月的快照列表（历史对比），只返回表里已存的月份 */
+router.get('/monthly/list', requirePermission('system:view'), async (req: Request, res: Response) => {
   const { limit } = listQuerySchema.parse(req.query);
   // limit 已由 zod 限定为 1..36 的整数，直接拼进 SQL 避免 LIMIT ? 在部分驱动版本上报错
   const months = await query<any>(
@@ -496,7 +328,7 @@ const monthQuerySchema = z.object({ month: monthSchema.optional() });
 const snapshotBodySchema = z.object({ month: monthSchema.optional() });
 
 /** 某月指标：有快照读快照，没有就实时算（snapshotAt 为 null 表示这是实时值） */
-router.get('/monthly', requirePermission('report:view'), async (req: Request, res: Response) => {
+router.get('/monthly', requirePermission('system:view'), async (req: Request, res: Response) => {
   const { month: raw } = monthQuerySchema.parse(req.query);
   const month = raw ?? lastMonth();
   const snap = await loadSnapshot(month);
@@ -510,24 +342,13 @@ router.get('/monthly', requirePermission('report:view'), async (req: Request, re
 
 /**
  * 生成（或刷新）某月快照。缺省月份 = 上月：月度报表总是回头结上个月。
- * ON DUPLICATE KEY UPDATE 保证重复点击不会写重复行（唯一键 uk_rms(month, metric)）。
+ * 写操作审计由 auditMiddleware 统一记 POST /api/reports/monthly/snapshot。
  */
-router.post('/monthly/snapshot', requirePermission('report:view'), async (req: Request, res: Response) => {
+router.post('/monthly/snapshot', requirePermission('system:manage'), async (req: Request, res: Response) => {
   const { month: raw } = snapshotBodySchema.parse(req.body ?? {});
   const month = raw ?? lastMonth();
   const metrics = await computeMetrics(month);
-
-  const params: any[] = [];
-  for (const m of METRICS) params.push(month, m.key, metrics[m.key] ?? 0);
-  // 更新子句单独放一个字符串常量：它里面的 VALUES(value) 若与上面的 INSERT 模板写在同一段
-  // 字符串里，test/sql-shape.test.ts 会把它当成行模板去比对列数（3 列 vs 1 值）而误报。
-  const onDup = 'ON DUPLICATE KEY UPDATE value = VALUES(value)';
-  await execute(
-    `INSERT INTO report_monthly_snapshot (month, metric, value)
-     VALUES ${METRICS.map(() => '(?, ?, ?)').join(', ')}
-     ${onDup}`,
-    params
-  );
+  await saveSnapshot(month, metrics);
 
   const snap = await loadSnapshot(month);
   return ok(res, { month, saved: METRICS.length, snapshotAt: snap?.snapshotAt ?? null });

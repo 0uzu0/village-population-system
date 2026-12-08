@@ -94,15 +94,6 @@ export const NAV_ITEMS: NavItem[] = [
     component: () => import('@/views/quality/index.vue'),
   },
   {
-    // 报表中心排在台账之后：台账是「一类人的明细」，报表是「固定口径的成册结果」，
-    // 用户的动作顺序是先查人、再出表。
-    path: '/reports',
-    title: '报表中心',
-    icon: 'DataBoard',
-    perm: 'report:view',
-    component: () => import('@/views/reports/index.vue'),
-  },
-  {
     path: '/excel',
     title: 'Excel 导入导出',
     icon: 'Document',

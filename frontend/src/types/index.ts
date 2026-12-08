@@ -134,14 +134,7 @@ export interface BatchPreviewResult {
   warnings: string[];
 }
 
-/* ---------- 报表中心 ---------- */
-
-export interface ReportTemplate {
-  key: string;
-  name: string;
-  description?: string;
-  fields?: string[];
-}
+/* ---------- 月度快照（系统设置页签；原报表中心已下线） ---------- */
 
 export interface ReportMetric {
   key: string;

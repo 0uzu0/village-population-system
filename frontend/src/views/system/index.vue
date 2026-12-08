@@ -12,7 +12,7 @@
         <el-tab-pane label="系统信息" name="info">
           <el-descriptions :column="2" border>
             <el-descriptions-item label="系统名称">村级人口与重点人群精细化管理系统</el-descriptions-item>
-            <el-descriptions-item label="版本">v2.7.0</el-descriptions-item>
+            <el-descriptions-item label="版本">v2.7.1</el-descriptions-item>
             <el-descriptions-item label="前端框架">Vue 3 + TypeScript + Element Plus</el-descriptions-item>
             <el-descriptions-item label="后端框架">Node.js + Express</el-descriptions-item>
             <el-descriptions-item label="数据库">MySQL 8</el-descriptions-item>
@@ -55,6 +55,41 @@
 
         <el-tab-pane label="状态联动" name="rules" v-if="auth.hasPermission('system:manage')">
           <StatusRulesTab />
+        </el-tab-pane>
+
+        <el-tab-pane label="月度快照" name="snapshot">
+          <el-alert
+            type="info"
+            :closable="false"
+            title="系统默认在每月最后一天 23:30 自动生成上月快照；也可以在下面手动生成或刷新任意月份，后写的覆盖先写的。"
+            style="margin-bottom: 16px"
+          />
+
+          <div class="vp-search-bar">
+            <el-date-picker v-model="snapMonth" type="month" value-format="YYYY-MM" :clearable="false" placeholder="选择月份" style="width: 160px" />
+            <el-button type="primary" :loading="snapSaving" @click="saveSnapshot">生成 / 刷新快照</el-button>
+            <span v-if="snapAt" class="snap-hint">快照时间：{{ snapAt }}</span>
+            <span v-else class="snap-hint">该月尚无快照，以下为实时计算值</span>
+          </div>
+
+          <el-descriptions :column="5" border v-loading="snapLoading">
+            <el-descriptions-item v-for="m in snapMetrics" :key="m.key" :label="m.name">{{ m.value }}</el-descriptions-item>
+          </el-descriptions>
+
+          <h3 class="snap-sub">近 12 个月</h3>
+          <el-table :data="monthlyRows" v-loading="monthlyLoading" empty-text="还没有历史快照，点上方按钮生成第一个">
+            <el-table-column prop="month" label="月份" width="110" />
+            <el-table-column label="在册总人口" width="120">
+              <template #default="{ row }">{{ row.metrics.TOTAL_POP ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="在册户数" width="110">
+              <template #default="{ row }">{{ row.metrics.HOUSEHOLD ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="重点人群合计" width="130">
+              <template #default="{ row }">{{ row.metrics.KEY_GROUPS ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column prop="snapshotAt" label="快照时间" min-width="170" />
+          </el-table>
         </el-tab-pane>
 
         <el-tab-pane label="AI 接入" name="mcp">
@@ -174,9 +209,10 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { auditApi, mcpApi } from '@/api';
+import { auditApi, mcpApi, reportApi } from '@/api';
 import StatusRulesTab from './StatusRulesTab.vue';
 import { useAuthStore } from '@/stores/auth';
+import type { ReportMetric, MonthlyHistoryRow } from '@/types';
 
 const auth = useAuthStore();
 const activeTab = ref('info');
@@ -340,6 +376,65 @@ watch(activeTab, (tab) => {
   loadManifest();
 });
 
+// ---- 月度快照 ----
+/** 上一个月（YYYY-MM）。先归到 1 号再减月，避免月末日期在回退时溢出 */
+function lastMonthStr(): string {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+const snapMonth = ref(lastMonthStr());
+const snapMetrics = ref<ReportMetric[]>([]);
+const snapAt = ref<string | null>(null);
+const snapLoading = ref(false);
+const snapSaving = ref(false);
+const monthlyRows = ref<MonthlyHistoryRow[]>([]);
+const monthlyLoading = ref(false);
+
+/** 查所选月份的 15 项指标：有快照读快照，没有则是实时值（snapshotAt 为 null） */
+async function loadMonth() {
+  snapLoading.value = true;
+  try {
+    const res = await reportApi.monthly(snapMonth.value || undefined);
+    snapMetrics.value = res.data.metrics;
+    snapAt.value = res.data.snapshotAt;
+  } finally {
+    snapLoading.value = false;
+  }
+}
+
+async function loadMonthlyList() {
+  monthlyLoading.value = true;
+  try {
+    const res = await reportApi.monthlyList(12);
+    monthlyRows.value = res.data.list;
+  } finally {
+    monthlyLoading.value = false;
+  }
+}
+
+/** 手动生成/刷新所选月份快照；自动快照默认每月最后一天 23:30 由后端执行 */
+async function saveSnapshot() {
+  snapSaving.value = true;
+  try {
+    await reportApi.monthlySnapshot({ month: snapMonth.value || undefined });
+    ElMessage.success('快照已生成');
+    await Promise.all([loadMonth(), loadMonthlyList()]);
+  } catch {
+    /* 拦截器已提示（如权限不足、月份格式不对） */
+  } finally {
+    snapSaving.value = false;
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab !== 'snapshot') return;
+  loadMonth();
+  loadMonthlyList();
+});
+
 async function loadAudit() {
   auditLoading.value = true;
   try {
@@ -396,6 +491,8 @@ onMounted(() => {
 <style scoped>
 .page { display: flex; flex-direction: column; gap: 16px; }
 .pagination { display: flex; justify-content: flex-end; margin-top: 16px; }
+.snap-hint { color: var(--vp-text-3); font-size: var(--vp-font-12); margin-left: auto; }
+.snap-sub { margin: 20px 0 12px; font-size: var(--vp-font-14); color: var(--vp-text-1); }
 .mcp-tip { margin-top: 6px; line-height: 1.7; }
 .mcp-status { margin: 16px 0 4px; }
 .mcp-hint { color: var(--vp-text-3); font-size: var(--vp-font-12); margin-left: auto; }
