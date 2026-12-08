@@ -512,10 +512,15 @@ router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON')
 
   const body = personSchema.partial().parse(req.body);
 
-  // 乐观锁前置检查（V022）：版本对不上说明打开表单之后有人改过这行，
-  // 这时连一个字段都不该写——真正的兜底在同一事务的 UPDATE 条件里。
-  // 不传 rowVersion 的老客户端跳过校验（向后兼容）。
-  if (body.rowVersion !== undefined && Number(existing.row_version ?? 0) !== body.rowVersion) {
+  /**
+   * 乐观锁前置检查（V022）：版本对不上说明打开表单之后有人改过这行，
+   * 这时连一个字段都不该写——真正的兜底在同一事务的 UPDATE 条件里。
+   * 客户端不传 rowVersion 时不再「跳过校验」（早期为了兼容老 App 留的口子），
+   * 而是退回服务端刚读到的版本：单人单机用起来毫无差别，
+   * 但两条并发写撞车时后到的那条会拿到 409，而不是悄悄盖掉别人刚存进去的电话。
+   */
+  const expectedVersion = body.rowVersion ?? Number(existing.row_version ?? 0);
+  if (Number(existing.row_version ?? 0) !== expectedVersion) {
     throw new AppError('该人员档案已被他人修改，请刷新后重试', 409, 'VERSION_CONFLICT');
   }
   /**
@@ -592,22 +597,19 @@ router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON')
 
     // 版本守卫：即使前置检查通过，到真正 UPDATE 之间仍有极短的并发窗口，
     // 所以条件里再比一次。affectedRows 为 0 说明这行已被别人改过。
-    let versionSql = '';
-    if (body.rowVersion !== undefined) {
-      versionSql = ' AND row_version = ?';
-      params.push(body.rowVersion);
-    }
+    // 条件恒存在（见 expectedVersion），没有「客户端不传就跳过」的分支。
+    params.push(expectedVersion);
     let updateResult: any;
     try {
       [updateResult] = await conn.query(
-      `UPDATE person SET ${sets.join(', ')} WHERE id = ?${versionSql}`,
+      `UPDATE person SET ${sets.join(', ')} WHERE id = ? AND row_version = ?`,
         params
       );
     } catch (err: any) {
       if (err?.code === 'ER_DUP_ENTRY') throw new AppError('该身份证号已被其他档案使用', 409, 'DUPLICATE_ID_CARD');
       throw err;
     }
-    if (body.rowVersion !== undefined && Number((updateResult as any)?.affectedRows ?? 0) === 0) {
+    if (Number((updateResult as any)?.affectedRows ?? 0) === 0) {
       // 抛出去由 withTransaction 回滚，残疾/标签的写入一起撤销
       throw new AppError('该人员档案已被他人修改，请刷新后重试', 409, 'VERSION_CONFLICT');
     }

@@ -1,8 +1,10 @@
 /**
- * 后端审计修复守卫（2026-12-08，数据正确性/健壮性三项）：
+ * 后端审计修复守卫（2026-12-08，数据正确性/健壮性五项）：
  * ①网格删除保护：历史人员（含已注销）挂靠时 409 拒绝，不再产生悬空 grid_id；
  * ②/families/reconcile 入口用 zod 校验 limit（int 1~200，非法直接 400）；
- * ③业务 ID 生成由进程内单调递增计数器驱动随机段，消除同毫秒撞号窗口。
+ * ③业务 ID 生成由进程内单调递增计数器驱动随机段，消除同毫秒撞号窗口；
+ * ④编辑人员时的乐观锁不再能靠「不传 rowVersion」绕过（并发覆盖 → 409）；
+ * ⑤对账 SQL 里唯一的数字参数也走占位符，拼接只留在模块常量上。
  *
  * 路由均为静态断言（仓库无内存 DB 测试基建），ID 生成另附行为验证。
  */
@@ -17,6 +19,8 @@ const gridSrc = read('backend/src/modules/grid.ts');
 const familySrc = read('backend/src/modules/family.ts');
 const pendingSrc = read('backend/src/modules/pending.ts');
 const idSrc = read('backend/src/utils/id.ts');
+const personSrc = read('backend/src/modules/person.ts');
+const reconcileSrc = read('backend/src/services/familyReconcile.ts');
 
 /** 抽出路由处理体（从路由声明到下一个 router. 声明），避免匹配到别的段落 */
 function routeBody(src: string, routeLine: string): string {
@@ -85,5 +89,49 @@ describe('③ 业务 ID 生成有单调计数器成分（同毫秒不撞号）',
     expect(no.startsWith('P')).toBe(true);
     expect(no.length).toBe(1 + 8 + 4 + 3);
     expect(no).toMatch(/^P[0-9A-Z]+$/);
+  });
+});
+
+describe('④ 乐观锁不再可被「不传 rowVersion」绕过', () => {
+  const putBody = routeBody(personSrc, "router.put('/:id'");
+
+  it('缺省 rowVersion 时退回服务端刚读到的版本，而不是跳过校验', () => {
+    expect(putBody).toContain('const expectedVersion = body.rowVersion ?? Number(existing.row_version ?? 0);');
+    expect(putBody).toMatch(/if \(Number\(existing\.row_version \?\? 0\) !== expectedVersion\) \{/);
+    // 旧写法：客户端不传就整段条件短路，等于给并发覆盖开了后门
+    expect(putBody).not.toMatch(/body\.rowVersion !== undefined &&/);
+  });
+
+  it('UPDATE 的版本条件恒存在（没有任何分支能生成不带 row_version 的 UPDATE）', () => {
+    expect(putBody).toContain('WHERE id = ? AND row_version = ?');
+    expect(putBody).not.toContain('versionSql');
+    expect(putBody).toContain('params.push(expectedVersion);');
+    // 占位符顺序必须是 SET…updated_by=? → WHERE id=? → AND row_version=?
+    const idPush = putBody.indexOf('params.push(id);');
+    const versionPush = putBody.indexOf('params.push(expectedVersion);');
+    expect(idPush).toBeGreaterThan(-1);
+    expect(versionPush).toBeGreaterThan(idPush);
+  });
+
+  it('affectedRows 判定不再依赖客户端是否传版本号', () => {
+    const guard = putBody.slice(putBody.indexOf('affectedRows'));
+    expect(guard).toMatch(/affectedRows \?\? 0\) === 0/);
+    expect(guard).not.toContain("body.rowVersion !== undefined");
+  });
+
+  it('schema 仍允许省略 rowVersion（老客户端/脚本不必改），只是不再因此失去保护', () => {
+    expect(personSrc).toMatch(/rowVersion: z\.coerce\.number\(\)\.int\(\)\.min\(0\)\.optional\(\)/);
+  });
+});
+
+describe('⑤ 对账 SQL 的唯一数字参数走占位符', () => {
+  it('LIMIT 不再把 ${limit} 拼进 SQL', () => {
+    expect(reconcileSrc).toContain('ORDER BY ${diff.orderBy} LIMIT ?');
+    expect(reconcileSrc).toContain('[limit]');
+    expect(reconcileSrc).not.toMatch(/LIMIT \$\{limit\}/);
+  });
+
+  it('拼接只发生在模块常量上（注释里写明，防以后有人往里加用户输入）', () => {
+    expect(reconcileSrc).toMatch(/没有一处来自请求参数/);
   });
 });

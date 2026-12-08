@@ -173,11 +173,16 @@ export interface ReconcileResult {
   categories: ReconcileCategory[];
 }
 
-/** 计数与样本都从同一段 SQL 派生——分两次写条件，迟早会漂 */
+/**
+ * 计数与样本都从同一段 SQL 派生——分两次写条件，迟早会漂。
+ * 这里的字符串拼接只发生在模块内的常量上（`diff.sql` 由各 DiffQuery 字面量拼 `activeSql()`
+ * 片段得到，`diff.orderBy` 同样是模块常量），没有一处来自请求参数；
+ * 唯一的数字参数 limit 仍走占位符，避免以后有人往里加可变片段时顺手把用户输入也拼进去。
+ */
 async function measure(diff: DiffQuery, limit: number): Promise<ReconcileCategory> {
   const [countRow] = await query<{ c: number }>(`SELECT COUNT(*) AS c FROM (${diff.sql}) t`);
   const count = Number(countRow?.c ?? 0);
-  const samples = count ? await query(diff.sql + ` ORDER BY ${diff.orderBy} LIMIT ${limit}`) : [];
+  const samples = count ? await query(diff.sql + ` ORDER BY ${diff.orderBy} LIMIT ?`, [limit]) : [];
   return {
     key: diff.key,
     title: diff.title,
