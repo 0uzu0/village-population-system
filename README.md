@@ -131,7 +131,7 @@ docker compose up -d
 ## 测试
 
 ```bash
-cd backend  && npm test                    # 50 个测试文件
+cd backend  && npm test                    # 51 个测试文件
 cd frontend && npm test && npm run build   # 单测 + 类型检查 + 生产构建
 cd android  && ./gradlew testDebugUnitTest # 17 个测试文件
 ```
