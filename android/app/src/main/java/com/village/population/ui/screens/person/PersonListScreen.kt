@@ -66,6 +66,7 @@ import com.village.population.ui.components.MetaTextStyle
 import com.village.population.ui.components.OfflineBanner
 import com.village.population.ui.components.PersonListSkeleton
 import com.village.population.ui.components.SearchField
+import com.village.population.ui.components.SyncStatusBar
 import com.village.population.ui.components.TagPill
 import com.village.population.ui.components.tabular
 import com.village.population.ui.components.clickableNoRipple
@@ -379,6 +380,10 @@ fun PersonListScreen(
                 if (state.fromCache) {
                     OfflineBanner("离线数据（${DateText.describeAge(state.savedAt)}），联网后会自动刷新")
                 }
+
+                // 状态条压在搜索框上面：网格员在列表页最常问的是「我刚录的人传上去没」，
+                // 这一行答的就是这个问题，点一下还能当场补传
+                SyncStatusBar()
 
                 SearchField(
                     value = state.query.keyword,

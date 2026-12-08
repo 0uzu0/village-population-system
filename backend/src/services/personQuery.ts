@@ -140,6 +140,13 @@ export function buildPersonListQuery(q: PersonListQuery): BuiltPersonListQuery {
       '(p.name LIKE ? OR p.id_card LIKE ? OR p.phone LIKE ? OR p.phone_backup LIKE ? OR p.hukou_address LIKE ? OR p.live_address LIKE ?)'
     );
     params.push(`%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`);
+    // 拼音首字母检索（输入 zs 命中「张三」）。只有关键词含拉丁字母时才追加这一条：
+    // 纯中文关键词永远匹配不上 name_pinyin，加上去只是让 MySQL 白比一列；
+    // 而姓名检索的 6 列口径（含身份证后四位）保持原样不动。
+    if (/[a-z]/i.test(q.keyword)) {
+      where.push('p.name_pinyin LIKE ?');
+      params.push(`%${q.keyword.toLowerCase()}%`);
+    }
   }
   if (q.gender) {
     where.push('p.gender = ?');

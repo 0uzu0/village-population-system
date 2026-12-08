@@ -163,6 +163,9 @@ dependencies {
 
     implementation(libs.coil.compose)
 
+    // 拍照水印要先按 EXIF 把图摆正再画字；BitmapFactory 只解像素、不认朝向
+    implementation(libs.androidx.exifinterface)
+
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)

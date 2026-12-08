@@ -132,7 +132,8 @@ router.get('/query', requirePermission('keygroup:view'), async (req: Request, re
   }
 
   if (q.keyword) { where.push('(p.name LIKE ? OR p.id_card LIKE ? OR p.phone LIKE ? OR p.phone_backup LIKE ?)'); params.push(`%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`); conditions.push(`姓名/身份证号/手机号含「${q.keyword}」`); }
-
+  // 与人员列表同一口径：拼音首字母（zs → 张三），仅拉丁字母关键词才追加
+  if (q.keyword && /[a-z]/i.test(q.keyword)) { where.push('p.name_pinyin LIKE ?'); params.push(`%${q.keyword.toLowerCase()}%`); }
   if (q.gridId) {
     where.push('p.grid_id = ?'); params.push(q.gridId);
     const g = await queryOne<any>('SELECT name FROM grid WHERE id = ?', [q.gridId]);

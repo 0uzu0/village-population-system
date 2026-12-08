@@ -131,9 +131,9 @@ docker compose up -d
 ## 测试
 
 ```bash
-cd backend  && npm test                    # 47 个测试文件
+cd backend  && npm test                    # 50 个测试文件
 cd frontend && npm test && npm run build   # 单测 + 类型检查 + 生产构建
-cd android  && ./gradlew testDebugUnitTest # 14 个测试文件
+cd android  && ./gradlew testDebugUnitTest # 17 个测试文件
 ```
 
 后端以 vitest 为主，除了纯函数（身份证、年龄、关系归一），还有大量**静态守卫**：

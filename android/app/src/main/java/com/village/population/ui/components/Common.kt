@@ -59,9 +59,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -487,6 +494,29 @@ fun FieldBox(
 private val FieldPlaceholderColor: Color
     @Composable get() = AppTheme.tokens.placeholder
 
+/**
+ * 硬件回车即提交。
+ *
+ * 为什么光靠 ImeAction 不够：USB 扫码枪输出的「一串字符 + 回车」里，回车是**硬件按键事件**，
+ * 不经过输入法的 onDone/onNext 回调——只写 KeyboardActions 的话，扫码枪扫完什么都不会发生，
+ * 用户还得再拿手指点一下「完成」。拦 KeyEvent 才真正吃得到那个回车。
+ *
+ * 只拦 KeyDown：KeyUp 也处理的话一次扫码会触发两遍，搜索框会连查两次。
+ */
+private fun Modifier.enterKeyToSubmit(enabled: Boolean, onEnter: () -> Unit): Modifier =
+    if (!enabled) {
+        this
+    } else {
+        onPreviewKeyEvent { event ->
+            if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
+                false
+            } else {
+                if (event.type == KeyEventType.KeyDown) onEnter()
+                true
+            }
+        }
+    }
+
 /** 普通文本输入，对应设计稿 `.fld`：标签在上（10.5sp 三级灰）+ 白盒在下 */
 @Composable
 fun FormField(
@@ -499,13 +529,28 @@ fun FormField(
     enabled: Boolean = true,
     supportingText: String? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
+    imeAction: ImeAction = ImeAction.Done,
     onImeAction: (() -> Unit)? = null,
+    /**
+     * 「回车跳到下一格」的接力棒由调用方给：组件自己不知道下一个字段是谁，
+     * 也不该知道——表单布局在页面里，焦点顺序也在页面里。
+     */
+    focusRequester: FocusRequester? = null,
 ) {
     // 显式传 KeyboardActions 会覆盖平台默认的「完成即收起键盘」，
     // 所以收起必须自己做：上门登记里键盘曾因此挡住底部保存按钮、
     // 点「完成」毫无反应，用户只能杀应用
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    // ImeAction.Next 时**不**收键盘：连着扫几个字段时键盘一收一弹会闪，
+    // 而且扫码枪本来就不需要软键盘
+    val submit: () -> Unit = {
+        if (imeAction != ImeAction.Next) {
+            keyboard?.hide()
+            focusManager.clearFocus()
+        }
+        onImeAction?.invoke()
+    }
     Column(modifier.fillMaxWidth()) {
         Text(label, style = HintTextStyle, color = AppTheme.tokens.ink3)
         Spacer(Modifier.height(5.dp))
@@ -517,12 +562,8 @@ fun FormField(
                 textStyle = FieldTextStyle.copy(color = AppTheme.tokens.ink),
                 cursorBrush = SolidColor(AppTheme.tokens.brand),
                 singleLine = singleLine,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                keyboardActions = KeyboardActions(onDone = {
-                    keyboard?.hide()
-                    focusManager.clearFocus()
-                    onImeAction?.invoke()
-                }),
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
+                keyboardActions = KeyboardActions(onDone = { submit() }, onNext = { submit() }, onGo = { submit() }),
                 decorationBox = { inner ->
                     Box(Modifier.fillMaxWidth()) {
                         if (value.isEmpty() && placeholder != null) {
@@ -531,7 +572,10 @@ fun FormField(
                         inner()
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                    .enterKeyToSubmit(enabled = singleLine && onImeAction != null, onEnter = submit),
             )
         }
         if (supportingText != null) {
@@ -664,6 +708,12 @@ fun SearchField(
     // 同 FormField：自定义 KeyboardActions 后收起键盘要自己做
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    // 扫码枪扫完补的是硬件回车，软键盘的 onSearch 收不到，所以两条路都指向同一个动作
+    val submit: () -> Unit = {
+        keyboard?.hide()
+        focusManager.clearFocus()
+        onSearch?.invoke()
+    }
     FieldBox(
         modifier = modifier,
         leading = {
@@ -699,11 +749,7 @@ fun SearchField(
             cursorBrush = SolidColor(AppTheme.tokens.brand),
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {
-                keyboard?.hide()
-                focusManager.clearFocus()
-                onSearch?.invoke()
-            }),
+            keyboardActions = KeyboardActions(onSearch = { submit() }),
             decorationBox = { inner ->
                 Box(Modifier.fillMaxWidth()) {
                     if (value.isEmpty()) {
@@ -712,7 +758,9 @@ fun SearchField(
                     inner()
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .enterKeyToSubmit(enabled = true, onEnter = submit),
         )
     }
 }
@@ -730,6 +778,12 @@ fun InlineSearchField(
     // 同 FormField：自定义 KeyboardActions 后收起键盘要自己做
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    // 扫码枪扫完补的是硬件回车，软键盘的 onSearch 收不到，所以两条路都指向同一个动作
+    val submit: () -> Unit = {
+        keyboard?.hide()
+        focusManager.clearFocus()
+        onSearch?.invoke()
+    }
     FieldBox(
         modifier = modifier,
         leading = {
@@ -749,11 +803,7 @@ fun InlineSearchField(
             cursorBrush = SolidColor(AppTheme.tokens.brand),
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {
-                keyboard?.hide()
-                focusManager.clearFocus()
-                onSearch?.invoke()
-            }),
+            keyboardActions = KeyboardActions(onSearch = { submit() }),
             decorationBox = { inner ->
                 Box(Modifier.fillMaxWidth()) {
                     if (value.isEmpty()) {
@@ -762,7 +812,9 @@ fun InlineSearchField(
                     inner()
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .enterKeyToSubmit(enabled = true, onEnter = submit),
         )
     }
 }

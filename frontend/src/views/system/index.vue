@@ -12,7 +12,7 @@
         <el-tab-pane label="系统信息" name="info">
           <el-descriptions :column="2" border>
             <el-descriptions-item label="系统名称">村级人口与重点人群精细化管理系统</el-descriptions-item>
-            <el-descriptions-item label="版本">v1.0.0</el-descriptions-item>
+            <el-descriptions-item label="版本">v2.7.0</el-descriptions-item>
             <el-descriptions-item label="前端框架">Vue 3 + TypeScript + Element Plus</el-descriptions-item>
             <el-descriptions-item label="后端框架">Node.js + Express</el-descriptions-item>
             <el-descriptions-item label="数据库">MySQL 8</el-descriptions-item>
@@ -28,6 +28,7 @@
               <el-option label="成功" value="SUCCESS" /><el-option label="失败" value="FAIL" />
             </el-select>
             <el-button type="primary" @click="loadAudit">查询</el-button>
+            <el-button :icon="'Download'" :loading="exportingAudit" @click="exportAudit">导出 CSV</el-button>
           </div>
           <el-table :data="audits" v-loading="auditLoading">
             <el-table-column prop="username" label="用户" width="100" />
@@ -50,6 +51,10 @@
             <el-table-column prop="dict_value" label="值" min-width="150" show-overflow-tooltip />
             <el-table-column prop="sort" label="排序" width="90" />
           </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="状态联动" name="rules" v-if="auth.hasPermission('system:manage')">
+          <StatusRulesTab />
         </el-tab-pane>
 
         <el-tab-pane label="AI 接入" name="mcp">
@@ -170,6 +175,7 @@
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { auditApi, mcpApi } from '@/api';
+import StatusRulesTab from './StatusRulesTab.vue';
 import { useAuthStore } from '@/stores/auth';
 
 const auth = useAuthStore();
@@ -177,6 +183,7 @@ const activeTab = ref('info');
 const audits = ref<any[]>([]);
 const auditTotal = ref(0);
 const auditLoading = ref(false);
+const exportingAudit = ref(false);
 const auditQuery = reactive({ page: 1, pageSize: 20, keyword: '', result: '' });
 
 const dicts = ref<any[]>([]);
@@ -341,6 +348,31 @@ async function loadAudit() {
     auditTotal.value = res.data.total;
   } finally {
     auditLoading.value = false;
+  }
+}
+
+/**
+ * 导出当前筛选条件下的审计日志（CSV）。
+ * 带上当前关键词/结果筛选：用户导出的一般就是眼前这份清单，
+ * 导出全量再去 Excel 里筛是白做工。
+ */
+async function exportAudit() {
+  exportingAudit.value = true;
+  try {
+    const resp: any = await auditApi.exportCsv({
+      keyword: auditQuery.keyword || undefined,
+      result: auditQuery.result || undefined,
+    });
+    const url = URL.createObjectURL(resp.data as Blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `审计日志-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    // 延迟回收：部分浏览器在 click() 后立刻 revoke 会拿到空文件
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    ElMessage.success('已导出');
+  } finally {
+    exportingAudit.value = false;
   }
 }
 

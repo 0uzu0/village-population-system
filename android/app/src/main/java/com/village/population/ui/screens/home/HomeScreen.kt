@@ -61,6 +61,7 @@ import com.village.population.ui.components.GrowRow
 import com.village.population.ui.components.OfflineBanner
 import com.village.population.ui.components.SectionCard
 import com.village.population.ui.components.SkeletonBlock
+import com.village.population.ui.components.SyncStatusBar
 import com.village.population.ui.components.clickableNoRipple
 import com.village.population.ui.components.parseHexColor
 import com.village.population.ui.components.tabular
@@ -275,6 +276,10 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
             // 卡片间距 12dp（设计稿 token#6「宽松留白」：卡片内 16dp、卡间距 12dp）
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 同步状态条压在最顶：网格员一天里最想知道的是「今天录的东西传上去了没」，
+            // 这一行答的就是它；全部同步完时它会自己淡下去，不抢下面的数字
+            item { SyncStatusBar() }
+
             // 头部（设计稿 v3「浅色简洁头卡」）：不加底色，跟随页面灰底。
             // 品牌蓝不做大面积色块，只收在头像这一颗锚点里——大面积品牌色显沉，
             // 报数界面更需要干净的浅色阅读区

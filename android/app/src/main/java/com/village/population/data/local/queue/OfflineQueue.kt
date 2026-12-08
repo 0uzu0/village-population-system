@@ -9,6 +9,47 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
+/**
+ * 一次行版本（row_version）冲突的快照。
+ *
+ * 为什么把两边的值都存进队列文件，而不是只记一个「冲突了」的标记：
+ * 冲突多半发生在离线好几天、重放时才撞上的那一刻，那时编辑表单早就关了、
+ * 内存里的输入也没了。只有队列里这份快照能把「本机当时填的」和「服务器现在有的」
+ * 重新摆到用户面前，让他二选一。
+ *
+ * 只挑四个关键字段而不是整份档案：对话框要在一屏内读完，
+ * 三十个字段逐条对比等于让用户自己去里面找差异。
+ */
+@Serializable
+data class SyncConflict(
+    /** 冲突发生时服务器上的行版本号。选「以本机覆盖」必须带它重提，否则再撞一次 409 */
+    val serverRowVersion: Int = 0,
+    val localName: String? = null,
+    val serverName: String? = null,
+    val localBirthDate: String? = null,
+    val serverBirthDate: String? = null,
+    val localPhone: String? = null,
+    val serverPhone: String? = null,
+    /**
+     * 状态不在人员更新请求体里（它走单独的变更接口），所以「本机值」取的是
+     * 本机最后一次看到的档案状态，「服务器值」是此刻服务器上的状态。
+     * 两边不一样同样要告诉用户：他改完姓名回来，很可能没意识到这人已经被标成死亡。
+     */
+    val localStatus: String? = null,
+    val serverStatus: String? = null,
+    val serverUpdatedAt: String? = null,
+    val detectedAt: Long = System.currentTimeMillis(),
+) {
+    /** 关键字段里到底有没有一处不一样。全一样说明只是重复提交，对话框要换一种说法 */
+    val differs: Boolean
+        get() = listOf(
+            localName to serverName,
+            localBirthDate to serverBirthDate,
+            localPhone to serverPhone,
+            localStatus to serverStatus,
+        ).any { (mine, theirs) -> mine.orEmpty() != theirs.orEmpty() }
+}
+
 /** 队列里一条待同步的写操作 */
 @Serializable
 data class QueuedOp(
@@ -43,6 +84,13 @@ data class QueuedOp(
      * 缺省时回退到 [id]，兼容旧版本队列文件。
      */
     val idempotencyKey: String? = null,
+    /**
+     * 行版本冲突快照。非空表示这条操作**卡在人工裁决上**：
+     * 引擎不再自动重放它，等用户在冲突对话框里选「采用服务器版本」或「以本机覆盖」。
+     * 存在队列文件里而不是只放内存，是因为冲突可能摆好几天没人点——
+     * 重启后必须还能看见，否则「改了却不知道有没有生效」比直接报错更糟。
+     */
+    val conflict: SyncConflict? = null,
 ) {
     val exhausted: Boolean get() = attempts >= MAX_ATTEMPTS
 
@@ -85,15 +133,34 @@ class OfflineQueue(private val dir: File, private val json: Json) {
      */
     val size: StateFlow<Int> = _size.asStateFlow()
 
+    private val _conflicts = MutableStateFlow<List<QueuedOp>>(emptyList())
+
+    /**
+     * 卡在行版本冲突上、等用户裁决的操作。
+     * 与 [size] 同源刷新：冲突一落库就要立刻出现在对话框里，
+     * 否则用户点完「采用服务器版本」还会被再弹一次。
+     */
+    val conflicts: StateFlow<List<QueuedOp>> = _conflicts.asStateFlow()
+
     private fun ensureDir() {
         if (!dir.exists()) dir.mkdirs()
     }
 
     private fun fileOf(id: String) = File(dir, "$id.json")
 
-    /** 启动时调一次，把磁盘上的实际条数装载进 StateFlow */
+    /** 启动时调一次，把磁盘上的实际条数与冲突列表装载进 StateFlow */
     fun refreshSize() {
-        _size.value = all().size
+        refresh()
+    }
+
+    /**
+     * 长度与冲突列表必须一起刷：两个 StateFlow 各自读盘会出现
+     * 「徽标说 3 条、对话框说 1 条冲突、磁盘上其实已经 4 条」的错位。
+     */
+    private fun refresh() {
+        val ops = all()
+        _size.value = ops.size
+        _conflicts.value = ops.filter { it.conflict != null }
     }
 
     /** 按入队时间升序（先进先出）。同一条路上先采的人先入库，避免出现引用不存在的家庭 */
@@ -136,17 +203,20 @@ class OfflineQueue(private val dir: File, private val json: Json) {
     fun enqueue(op: QueuedOp) {
         ensureDir()
         writeAtomically(fileOf(op.id), json.encodeToString(QueuedOp.serializer(), op))
-        _size.value = all().size
+        refresh()
     }
 
     fun update(op: QueuedOp) {
         ensureDir()
         writeAtomically(fileOf(op.id), json.encodeToString(QueuedOp.serializer(), op))
+        // 也必须刷：冲突标记、attempts、lastError 都是通过 update 写回的，
+        // 只写盘不刷 StateFlow 的话界面永远看不到这些变化。
+        refresh()
     }
 
     fun remove(id: String) {
         fileOf(id).delete()
-        _size.value = all().size
+        refresh()
     }
 
     /** 本地暂存文件也一并删除，避免拍了几十张照片最后占满存储 */
@@ -160,5 +230,6 @@ class OfflineQueue(private val dir: File, private val json: Json) {
     fun clear() {
         dir.listFiles()?.forEach { it.delete() }
         _size.value = 0
+        _conflicts.value = emptyList()
     }
 }

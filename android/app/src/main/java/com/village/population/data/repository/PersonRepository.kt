@@ -13,6 +13,7 @@ import com.village.population.data.remote.dto.AddTagRequest
 import com.village.population.data.remote.dto.PageData
 import com.village.population.data.remote.dto.PersonCreateRequest
 import com.village.population.data.remote.dto.PersonDto
+import com.village.population.data.sync.ConflictResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -33,6 +34,11 @@ class PersonRepository(
     /** 全量名单：有网时同步，断网时列表与详情都靠它救场 */
     private val index: PersonIndex,
     private val json: Json = com.village.population.data.remote.AppJson,
+    /**
+     * 行版本冲突处理器。可空是为了让不关心冲突的场景（单元测试、纯读路径）少传一个依赖；
+     * 为 null 时 409 退回旧行为，直接抛给界面。
+     */
+    private val conflictResolver: ConflictResolver? = null,
 ) {
 
     /**
@@ -178,24 +184,39 @@ class PersonRepository(
             SubmitResult.Queued(label)
         }
 
-    suspend fun update(id: Int, req: PersonCreateRequest): SubmitResult =
-        try {
-            exec.data { api.updatePerson(id, req) }
-            SubmitResult.Sent(id)
-        } catch (e: ApiException) {
-            throw e
-        } catch (e: IOException) {
-            val label = "修改人员 ${req.name}"
-            queue.enqueue(
-                QueuedOp(
-                    type = OpType.UPDATE_PERSON,
-                    payload = json.encodeToString(PersonCreateRequest.serializer(), req),
-                    label = label,
-                    refId = id,
-                )
+    suspend fun update(id: Int, req: PersonCreateRequest): SubmitResult = try {
+        exec.data { api.updatePerson(id, req) }
+        SubmitResult.Sent(id)
+    } catch (e: ApiException) {
+        // 409 行版本冲突：不要抛给界面报一句「已被他人修改」了事——那样这次填的内容
+        // 就随着表单一起没了。先把修改连同两边取值落进队列，交给全局冲突对话框二选一。
+        if (e.isVersionConflict && conflictResolver != null) {
+            val op = QueuedOp(
+                type = OpType.UPDATE_PERSON,
+                payload = json.encodeToString(PersonCreateRequest.serializer(), req),
+                label = "修改人员 ${req.name}",
+                refId = id,
             )
-            SubmitResult.Queued(label)
+            if (conflictResolver.enqueueConflict(op, e)) {
+                SubmitResult.Queued("行版本冲突，待处理")
+            } else {
+                throw e
+            }
+        } else {
+            throw e
         }
+    } catch (e: IOException) {
+        val label = "修改人员 ${req.name}"
+        queue.enqueue(
+            QueuedOp(
+                type = OpType.UPDATE_PERSON,
+                payload = json.encodeToString(PersonCreateRequest.serializer(), req),
+                label = label,
+                refId = id,
+            )
+        )
+        SubmitResult.Queued(label)
+    }
 
     /**
      * 打标签。一次一个（后端接口就是单标签），需要 tag:manage 权限。

@@ -16,6 +16,7 @@ import com.village.population.data.repository.MetaRepository
 import com.village.population.data.repository.PersonIndex
 import com.village.population.data.repository.PersonRepository
 import com.village.population.data.repository.UpdateRepository
+import com.village.population.data.sync.ConflictResolver
 import com.village.population.data.sync.SyncEngine
 import com.village.population.data.sync.SyncManager
 import com.village.population.data.sync.SyncReplayer
@@ -82,11 +83,17 @@ class AppContainer(context: Context) {
      */
     val personFilterBus = com.village.population.ui.PersonFilterBus()
 
+    /**
+     * 行版本冲突的处理者。必须声明在 personRepository 之前：
+     * Kotlin 的类属性按声明顺序初始化，放到后面这里拿到的会是未初始化的空值。
+     */
+    val conflictResolver = ConflictResolver(api, executor, queue, json)
+
     // ---------------- 仓库 ----------------
 
     val authRepository = AuthRepository(api, executor, session)
 
-    val personRepository = PersonRepository(api, executor, cache, queue, personIndex, json)
+    val personRepository = PersonRepository(api, executor, cache, queue, personIndex, json, conflictResolver)
 
     val familyRepository = FamilyRepository(api, executor, cache)
 
@@ -117,7 +124,7 @@ class AppContainer(context: Context) {
 
     private val replayer = SyncReplayer(api, executor, fileRepository, json)
 
-    val syncEngine = SyncEngine(queue, replayer, session::token)
+    val syncEngine = SyncEngine(queue, replayer, session::token, conflictResolver)
 
     val syncManager = SyncManager(appContext)
 

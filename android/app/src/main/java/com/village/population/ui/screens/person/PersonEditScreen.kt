@@ -28,9 +28,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -298,6 +300,19 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
+    // 回车接力：扫码枪扫完身份证会补一个硬件回车，接着就该落在下一个要填的格子上，
+    // 而不是把焦点扔在屏幕某处不管。顺序严格照下面表单的视觉顺序，
+    // 谁改了字段顺序，这里也要跟着改，否则回车会跳错人。
+    //
+    // 出生日期不进链：填了身份证号它就禁用，向一个禁用控件要焦点会失败，
+    // 所以身份证号回车直接跳到电话
+    val focusName = remember { FocusRequester() }
+    val focusIdCard = remember { FocusRequester() }
+    val focusPhone = remember { FocusRequester() }
+    val focusPhoneBackup = remember { FocusRequester() }
+    val focusHukou = remember { FocusRequester() }
+    val focusLive = remember { FocusRequester() }
+
     LaunchedEffect(personId) { vm.init() }
 
     // 保存逻辑提到 Scaffold 外面：按钮搬进吸底操作条后，这段逻辑不能跟着
@@ -401,6 +416,9 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
                     label = "姓名 *",
                     value = state.name,
                     onValueChange = { v -> vm.onField { it.copy(name = v, error = null) } },
+                    imeAction = ImeAction.Next,
+                    onImeAction = { focusIdCard.requestFocus() },
+                    focusRequester = focusName,
                 )
                 Spacer(Modifier.height(10.dp))
                 FormField(
@@ -410,6 +428,10 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
                     placeholder = "18 位，用于自动带出出生日期与性别",
                     keyboardType = KeyboardType.Ascii,
                     supportingText = state.idCardHint,
+                    // 扫码枪的主要战场：扫完身份证回车，光标直接落到电话上
+                    imeAction = ImeAction.Next,
+                    onImeAction = { focusPhone.requestFocus() },
+                    focusRequester = focusIdCard,
                 )
                 Spacer(Modifier.height(10.dp))
 
@@ -437,6 +459,8 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
                     // 有身份证号时出生日期由证件决定，不给改——这是后端也遵守的口径
                     enabled = state.idCard.isBlank(),
                     supportingText = if (state.idCard.isNotBlank()) "由身份证号决定，如需修改请清空身份证号" else null,
+                    imeAction = ImeAction.Next,
+                    onImeAction = { focusPhone.requestFocus() },
                 )
             }
 
@@ -446,6 +470,9 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
                     value = state.phone,
                     onValueChange = { v -> vm.onField { it.copy(phone = v) } },
                     keyboardType = KeyboardType.Phone,
+                    imeAction = ImeAction.Next,
+                    onImeAction = { focusPhoneBackup.requestFocus() },
+                    focusRequester = focusPhone,
                 )
                 Spacer(Modifier.height(10.dp))
                 FormField(
@@ -453,6 +480,9 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
                     value = state.phoneBackup,
                     onValueChange = { v -> vm.onField { it.copy(phoneBackup = v) } },
                     keyboardType = KeyboardType.Phone,
+                    imeAction = ImeAction.Next,
+                    onImeAction = { focusHukou.requestFocus() },
+                    focusRequester = focusPhoneBackup,
                 )
             }
 
@@ -468,12 +498,20 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
                     label = "户籍地址",
                     value = state.hukouAddress,
                     onValueChange = { v -> vm.onField { it.copy(hukouAddress = v) } },
+                    imeAction = ImeAction.Next,
+                    onImeAction = { focusLive.requestFocus() },
+                    focusRequester = focusHukou,
                 )
                 Spacer(Modifier.height(10.dp))
                 FormField(
                     label = "现居住地址",
                     value = state.liveAddress,
                     onValueChange = { v -> vm.onField { it.copy(liveAddress = v) } },
+                    // 这是链上最后一个单行字段，回车就是「填完了」：直接提交。
+                    // 备注是多行框，回车在那儿是换行，不能拿来当提交键
+                    imeAction = ImeAction.Done,
+                    onImeAction = onSave,
+                    focusRequester = focusLive,
                 )
                 Spacer(Modifier.height(10.dp))
                 // 与户主关系改成「从固定几项里选」，不再自由填写。

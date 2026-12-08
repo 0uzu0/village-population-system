@@ -22,6 +22,13 @@ import pendingModule from './modules/pending';
 import auditModule from './modules/audit';
 import ledgerModule from './modules/ledger';
 import fileModule from './modules/file';
+// 数据质量看板：九类数据问题的计数与待修列表。判定口径与人口列表共用同一份 SQL，
+// 否则会出现「看板说 12 人缺身份证、点进去只有 9 人」这类对不上的情况。
+import qualityModule from './modules/quality';
+// 报表中心：固定口径的成册结果（低保花名册/残疾台账/老人名单等）与月度快照
+import reportsModule from './modules/reports';
+// 状态联动规则（人员状态变更 → 标签启停）的管理端配置入口
+import statusRulesModule from './modules/statusRules';
 // MCP（Model Context Protocol）接入：把现有 REST 能力以工具形式暴露给 AI 客户端。
 // 它复用同一套 JWT 与权限码，因此挂载位置与其它业务模块并列即可。
 import mcpModule from './modules/mcp';
@@ -86,6 +93,9 @@ export function createApp(): Express {
   app.use('/api/audit-logs', auditModule);
   app.use('/api/ledgers', ledgerModule);
   app.use('/api/files', fileModule);
+  app.use('/api/quality', qualityModule);
+  app.use('/api/reports', reportsModule);
+  app.use('/api/status-rules', statusRulesModule);
   app.use('/api/mcp', mcpModule);
 
   // 未匹配路由与错误处理

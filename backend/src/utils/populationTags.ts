@@ -2,6 +2,7 @@ import { AppError } from './response';
 import { FLOATING_POP_CODE, HUKOU_POP_CODE } from '../config/tagCodes';
 import { STATUS_LABELS, isActiveStatus } from './personStatus';
 import type { DbLike } from './tagExclusive';
+import { applyStatusLinkRules } from '../modules/statusRules';
 
 /**
  * 人口归属标签（户籍人口 / 流动人口）× 人员状态 的**唯一联动实现**。
@@ -289,14 +290,18 @@ export async function syncPopulationTagsOnStatusChange(
   db: DbLike,
   personId: number,
   toStatus: string,
-  userId: number | null
+  userId: number | null,
+  fromStatus?: string | null
 ): Promise<{ cleared: number; restored: number }> {
-  if (isActiveStatus(toStatus)) {
-    return { cleared: 0, restored: await restorePopulationTag(db, personId, userId) };
-  }
-  const label = STATUS_LABELS[toStatus] || toStatus;
-  return {
-    cleared: await clearPopulationTags(db, personId, userId, `变更为「${label}」`),
-    restored: 0,
-  };
+  // 规则可配置化（V032 的 status_link_rule）：真正的执行交给 applyStatusLinkRules，
+  // 这里只把「原硬编码行为」作为兜底注入进去——表为空 / 表不存在 / 查询报错时，
+  // 它原样调用下面两个回调，行为与改造前完全一致，不会因为配置缺失丢功能。
+  return applyStatusLinkRules(db, personId, fromStatus ?? null, toStatus, {
+    userId,
+    remarkPrefix: STATUS_SYNC_PREFIX,
+    fallback: {
+      clear: () => clearPopulationTags(db, personId, userId, `变更为「${STATUS_LABELS[toStatus] || toStatus}」`),
+      restore: () => restorePopulationTag(db, personId, userId),
+    },
+  });
 }

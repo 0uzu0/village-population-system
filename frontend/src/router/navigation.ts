@@ -85,6 +85,24 @@ export const NAV_ITEMS: NavItem[] = [
     component: () => import('@/views/ledger/index.vue'),
   },
   {
+    // 数据质量紧跟重点人群：两者都是「按条件筛人口」的派生视图，
+    // 看板点进去的待修列表就是人口档案的过滤结果，放太远会让人找不到。
+    path: '/quality',
+    title: '数据质量',
+    icon: 'DataAnalysis',
+    perm: 'quality:view',
+    component: () => import('@/views/quality/index.vue'),
+  },
+  {
+    // 报表中心排在台账之后：台账是「一类人的明细」，报表是「固定口径的成册结果」，
+    // 用户的动作顺序是先查人、再出表。
+    path: '/reports',
+    title: '报表中心',
+    icon: 'DataBoard',
+    perm: 'report:view',
+    component: () => import('@/views/reports/index.vue'),
+  },
+  {
     path: '/excel',
     title: 'Excel 导入导出',
     icon: 'Document',

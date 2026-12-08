@@ -76,9 +76,12 @@ import com.village.population.ui.components.clickableNoRipple
 import com.village.population.ui.theme.AppTheme
 import com.village.population.ui.theme.AppShapes
 import com.village.population.util.DateText
+import com.village.population.util.PhotoWatermark
 import com.village.population.util.isNetworkProblem
 import com.village.population.util.toUserMessage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** 提示的三种性质：成功 / 降级（已入队） / 失败。分开是因为它们该长的样子完全不同 */
@@ -247,6 +250,13 @@ fun CaptureScreen(personId: Int?, onBack: () -> Unit) {
         uploading = true
         scope.launch {
             try {
+                // 水印必须在上传前烧进像素：离线时入队的是同一个文件路径，
+                // 所以补传上去的那张同样带水印，不会出现「联网后传上去的是无水印原图」
+                if (isJpeg(file.name)) {
+                    withContext(Dispatchers.IO) {
+                        PhotoWatermark.apply(file, at, linked.village, linked.name)
+                    }
+                }
                 container.fileRepository.upload(
                     file = file,
                     bizType = BIZ_TYPE_PERSON,
@@ -668,6 +678,13 @@ private fun toMillis(raw: Long): Long? = when {
     raw < 100_000_000_000L -> raw * 1000
     else -> raw
 }
+
+/**
+ * 只有 JPEG 能打水印：水印结果按 JPEG 编码写回，打进 PNG/WEBP 会造成
+ * 「扩展名说 png、内容其实是 jpeg」，某些相册和后端识别都会犯迷糊。
+ */
+private fun isJpeg(name: String): Boolean =
+    name.endsWith(".jpg", ignoreCase = true) || name.endsWith(".jpeg", ignoreCase = true)
 
 /**
  * 选人弹窗。

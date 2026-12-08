@@ -152,21 +152,7 @@
       <!-- 变更历史 -->
       <div class="vp-card">
         <div class="card-title">档案变更历史</div>
-        <el-table :data="person?.changes || []" size="small" max-height="300">
-          <el-table-column prop="change_type" label="类型" width="100">
-            <template #default="{ row }">{{ typeLabel(row.change_type) }}</template>
-          </el-table-column>
-          <el-table-column prop="field_name" label="字段" width="100" />
-          <el-table-column prop="old_value" label="旧值" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.field_name === 'status' ? statusLabel(row.old_value) : row.old_value || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="new_value" label="新值" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.field_name === 'status' ? statusLabel(row.new_value) : row.new_value || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="reason" label="原因" show-overflow-tooltip />
-          <el-table-column prop="created_at" label="时间" width="160" />
-        </el-table>
-        <el-empty v-if="!(person?.changes?.length)" description="暂无变更记录" :image-size="60" />
+        <ChangeTimeline :changes="changes" />
       </div>
     </div>
 
@@ -227,6 +213,8 @@ import { statusLabel, statusTagType } from '@/utils/personStatus';
 import { genderLabel, relationLabel } from '@/utils/format';
 import TagPill from '@/components/TagPill.vue';
 import PersonFormDialog from '@/components/PersonFormDialog.vue';
+import ChangeTimeline from '@/components/ChangeTimeline.vue';
+import type { PersonChangeRow } from '@/types';
 
 const route = useRoute();
 const router = useRouter();
@@ -288,7 +276,10 @@ const extremePovertyMode = computed(() => {
   return '';
 });
 
-function typeLabel(t: string) { return { CREATE: '新增', UPDATE: '更新', STATUS_CHANGE: '状态变更', TAG: '标签' }[t] || t; }
+/* ---------- 变更历史时间线 ---------- */
+
+/* 中文映射与时间线渲染都在 components/ChangeTimeline.vue 里，这里只负责把数据递过去 */
+const changes = computed<PersonChangeRow[]>(() => (person.value?.changes || []) as PersonChangeRow[]);
 
 /**
  * 照片上的时间。

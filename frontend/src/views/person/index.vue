@@ -49,8 +49,10 @@
           <el-button v-if="selectedIds.size && auth.hasPermission('person:status')" size="small" @click="openBatchStatus">
             变更状态
           </el-button>
+          <!-- 删除接口的权限是 person:delete（后端 router.delete 上写死），
+               挂 person:edit 会让只有编辑权的人看见按钮、点下去每条都 403 -->
           <el-button
-            v-if="selectedIds.size && auth.hasPermission('person:edit')"
+            v-if="selectedIds.size && auth.hasPermission('person:delete')"
             size="small" type="danger" plain @click="removeSelected"
           >
             批量删除
@@ -121,6 +123,55 @@
         <el-table-column v-if="isColVisible('updated_at')" prop="updatedAt" label="更新时间" width="160" sortable="custom">
           <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
         </el-table-column>
+        <!--
+          快捷列只放「不跳页、改完就回列表」的两个动作：状态、常用标签。
+          完整编辑仍走左边的「状态」「标签」两个入口——那里能填生效日期/原因、
+          能移除标签，快捷列不复制第二套表单。
+        -->
+        <el-table-column label="快捷" width="150" fixed="right">
+          <template #default="{ row }">
+            <el-dropdown v-if="auth.hasPermission('person:status')" trigger="click" @command="quickStatus(row, String($event))">
+              <el-button link type="primary" size="small">状态<el-icon><ArrowDown /></el-icon></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-for="s in QUICK_STATUS_OPTIONS"
+                    :key="s.value"
+                    :command="s.value"
+                    :disabled="row.status === s.value"
+                  >{{ s.label }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <el-popover
+              v-if="auth.hasPermission('tag:manage')"
+              trigger="click"
+              placement="left"
+              :width="280"
+              :visible="quickTagRowId === row.id"
+              @update:visible="onTagPopoverToggle(row, $event)"
+            >
+              <template #reference>
+                <el-button link type="primary" size="small">打标</el-button>
+              </template>
+              <div class="quick-tag">
+                <div class="quick-tag-title">常用标签（已打上的显示为绿色）</div>
+                <div v-if="personTags.length" class="quick-tag-list">
+                  <el-button
+                    v-for="t in personTags"
+                    :key="t.id"
+                    size="small"
+                    :type="isTagged(row, t.id) ? 'success' : 'default'"
+                    :loading="tagSavingId === t.id"
+                    @click="quickTag(row, t)"
+                  >{{ isTagged(row, t.id) ? '✓ ' : '' }}{{ t.name }}</el-button>
+                </div>
+                <div v-else class="quick-tag-empty">暂无可用的个人标签</div>
+              </div>
+            </el-popover>
+          </template>
+        </el-table-column>
+
         <!--
           操作列只保留「查看类」动作：编辑已按需求收进人口详情页
           （详情页顶部「编辑」按钮），列表里再放一个入口只会让两处表单分叉。
@@ -216,11 +267,19 @@
 import { ref, reactive, onMounted, computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { personApi, tagApi, gridApi } from '@/api';
+import { personApi, tagApi, gridApi, qualityApi } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 import { toPersonDetail } from '@/utils/nav';
-import { STATUS_OPTIONS, statusLabel, statusTagType } from '@/utils/personStatus';
-import { formatTime, genderLabel } from '@/utils/format';
+import { STATUS_OPTIONS, statusLabel, statusTagType, isActiveStatus } from '@/utils/personStatus';
+
+/**
+ * 行内快捷改状态的可选项。
+ *
+ * 与详情页 StatusChangeDialog 保持同一口径：不含「迁入」——迁入是建档时的初始状态，
+ * 不是一个「变更动作」。列表页顶部的筛选下拉仍然给全部四态，因为那是筛「现在是什么状态」。
+ */
+const QUICK_STATUS_OPTIONS = STATUS_OPTIONS.filter((s) => s.value !== 'MOVED_IN');
+import { formatTime, genderLabel, escapeHtml } from '@/utils/format';
 import { useListUrlSync } from '@/composables/useListUrlSync';
 import { useColumnVisibility } from '@/composables/useColumnVisibility';
 import TagPill from '@/components/TagPill.vue';
@@ -469,17 +528,11 @@ async function removePerson(row: any) {
   load();
 }
 
-/** 批量删除（物理删除，不可恢复） */
+/** 批量删除（物理删除，不可恢复）：先预览会连带丢什么，确认后才逐个删除 */
 async function removeSelected() {
   const ids = Array.from(selectedIds.value);
   if (!ids.length) return;
-  try {
-    await ElMessageBox.confirm(
-      `将删除已选的 ${ids.length} 名人员及其关联数据，且不可恢复。是否继续？`,
-      '批量删除确认',
-      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
-    );
-  } catch { return; }
+  if (!(await confirmBatchDelete(ids))) return;
   let failed = 0;
   for (const id of ids) {
     try { await personApi.remove(id); } catch { failed++; }
@@ -487,6 +540,149 @@ async function removeSelected() {
   ElMessage[failed ? 'warning' : 'success'](failed ? `已完成，${failed} 条删除失败` : `已删除 ${ids.length} 名人员`);
   selectedIds.value.clear();
   load();
+}
+
+/**
+ * 批量删除前的影响预览。
+ *
+ * 为什么先预览再删：删除是物理删除、不可恢复，补贴金额、标签与现场照片
+ * 会一起没，事后从任何报表都反推不回来。花一次请求先看清楚，比事后解释便宜。
+ *
+ * 预览只是「尽力提醒」：没有 person:view 权限或接口报错时退回原来的一行确认框，
+ * 不能因为提示拿不到就把删除能力锁死。
+ */
+async function confirmBatchDelete(ids: number[]): Promise<boolean> {
+  let preview: any = null;
+  try {
+    const res: any = await qualityApi.batchPreview({ action: 'DELETE', ids });
+    preview = res?.data || null;
+  } catch {
+    preview = null;
+  }
+
+  if (!preview) {
+    try {
+      await ElMessageBox.confirm(
+        `将删除已选的 ${ids.length} 名人员及其关联数据，且不可恢复。是否继续？`,
+        '批量删除确认',
+        { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+      );
+      return true;
+    } catch { return false; }
+  }
+
+  const found = Number(preview.found) || 0;
+  const missing = ids.length - found;
+  const parts: string[] = [`<div>将删除 <b>${found}</b> 人</div>`];
+  // 预览只统计在册人员（后端 activeSql），所以差集既可能是被他人删掉，
+  // 也可能是本来就已迁出/死亡——两种都提示，别让人误以为数据丢了。
+  if (missing > 0) {
+    parts.push(`<div style="color:#E6A23C">其中 ${missing} 人已不存在或已不在册，可能已被他人删除</div>`);
+  }
+  if (found === 0) {
+    parts.push('<div style="color:#E6A23C">预览没有匹配到在册人员，但删除仍会按所选人员执行</div>');
+  }
+
+  const lost = (preview.breakdown || []).filter((b: any) => Number(b.count) > 0);
+  if (lost.length) {
+    const items = lost.map((b: any) => `<li>${escapeHtml(b.label)} ${Number(b.count)} 人</li>`).join('');
+    parts.push(`<div style="margin-top:8px">会连带清除：</div><ul style="margin:4px 0 0 18px;padding:0">${items}</ul>`);
+  }
+
+  // 姓名/村庄来自数据库，拼进 HTML 前必须转义（dangerouslyUseHTMLString 不转义等于执行库里的字符串）
+  const samples = (preview.samples || []).slice(0, 5);
+  if (samples.length) {
+    const names = samples
+      .map((s: any) => `${escapeHtml(s.name)}${s.village ? `（${escapeHtml(s.village)}）` : ''}`)
+      .join('、');
+    parts.push(`<div style="margin-top:8px">例如：${names}${found > samples.length ? ' 等' : ''}</div>`);
+  }
+
+  const warns = (preview.warnings || []).filter(Boolean);
+  if (warns.length) {
+    parts.push(`<div style="margin-top:8px;color:#909399">${warns.map((w: string) => escapeHtml(w)).join('<br/>')}</div>`);
+  }
+  parts.push('<div style="margin-top:8px;font-weight:600;color:#F56C6C">删除后不可恢复。</div>');
+
+  try {
+    await ElMessageBox.confirm(parts.join(''), '批量删除确认（不可恢复）', {
+      dangerouslyUseHTMLString: true,
+      type: 'error',
+      confirmButtonText: '确认删除',
+      cancelButtonText: '取消',
+    });
+    return true;
+  } catch { return false; }
+}
+
+/* ---------------- 行内快捷操作 ---------------- */
+
+const tagSavingId = ref<number | null>(null);
+// 弹层显隐自己管：打标成功后要刷新列表，行对象会被替换，留着旧弹层会显示过期的勾选态
+const quickTagRowId = ref<number | null>(null);
+
+function onTagPopoverToggle(row: any, visible: boolean) {
+  quickTagRowId.value = visible ? row.id : null;
+}
+
+/** 已打上的标签：列表行的 tags 里 id 就是标签定义 id（不是关联 id，关联 id 只在详情里返回） */
+function isTagged(row: any, tagId: number): boolean {
+  return (row?.tags || []).some((t: any) => t.id === tagId);
+}
+
+/**
+ * 行内状态快捷切换。
+ *
+ * 为什么不用 personApi.update(id, { status })：PUT /persons/:id 的 schema 确实收
+ * status，但后端落库的 fieldMap 里没有它（status 只用于建档），传了也不会改。
+ * 状态变更的唯一实现是 POST /persons/:id/status —— 它写变更流水、联动家庭成员
+ * 关联与「户籍人口/流动人口」标签，绕开它等于把在册口径改坏。
+ */
+async function quickStatus(row: any, status: string) {
+  if (!status || status === row.status) return;
+  // 迁出/死亡会让人退出在册口径（统计与重点人群名单），必须二次确认
+  if (!isActiveStatus(status)) {
+    try {
+      await ElMessageBox.confirm(
+        `将把「${row.name}」变更为「${statusLabel(status)}」。变更后该人员不再计入在册人口（档案、标签与变更记录保留，可随时改回）。`,
+        '状态变更确认',
+        { type: 'warning', confirmButtonText: '确认变更', cancelButtonText: '取消' }
+      );
+    } catch { return; }
+  }
+  try {
+    const res: any = await personApi.changeStatus(row.id, { status });
+    ElMessage.success(res?.message || '状态已更新');
+    load(); // 只改数据不改查询条件：分页与筛选原样保留
+  } catch {
+    /* 失败原因由 request 拦截器统一提示，这里不重复弹 */
+  }
+}
+
+/**
+ * 行内快捷打标（只加不减）。
+ *
+ * 走 POST /persons/:id/tags（body: { tagId }），而不是 personApi.update(id, { tagIds })：
+ * PUT 的 tagIds 是「全量覆盖」，要加一枚就得先拼出这人的全部标签 id，而列表行的
+ * tags 只含有效标签、两人同时编辑还会互相覆盖；单条接口自己会做重复与互斥组校验，
+ * 并写标签变更日志。移除需要关联 id（linkId），列表接口不返回，所以移除仍走「标签」弹窗。
+ */
+async function quickTag(row: any, tag: any) {
+  if (isTagged(row, tag.id)) {
+    ElMessage.info(`「${row.name}」已打上「${tag.name}」`);
+    return;
+  }
+  tagSavingId.value = tag.id;
+  try {
+    const res: any = await personApi.addTag(row.id, { tagId: tag.id });
+    ElMessage.success(res?.message || `已为「${row.name}」打上「${tag.name}」`);
+    quickTagRowId.value = null;
+    load();
+  } catch {
+    /* 重复/互斥等业务错误由 request 拦截器提示 */
+  } finally {
+    tagSavingId.value = null;
+  }
 }
 
 function openBatchTag() { batchTagVisible.value = true; }
@@ -571,5 +767,26 @@ onMounted(async () => {
 }
 .tag-list {
   padding: 4px 0;
+}
+.quick-tag {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.quick-tag-title {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+/* 标签可能很多，限高滚动，避免弹层长过屏幕 */
+.quick-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.quick-tag-empty {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
 }
 </style>

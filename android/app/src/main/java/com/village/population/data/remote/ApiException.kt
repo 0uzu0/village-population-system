@@ -32,16 +32,32 @@ class ApiException(
     /** 是否值得重试（离线队列据此决定是否重投） */
     val retryable: Boolean
         get() = !isUnauthorized && !isAccountDisabled && (httpStatus == null || httpStatus >= 500)
+
+    /**
+     * 行版本冲突（后端 row_version 乐观锁）。
+     *
+     * 只认 errorCode 不够：真正的 HTTP 409 走的是 HttpException 分支，
+     * 早期版本这里把 errorCode 丢掉了，某些中间件也会把错误体压成只剩 message。
+     * 所以再退一步认「409 + 后端那句独有的措辞」——后端其余 409 分别是
+     * 身份证重复、标签互斥、幂等冲突，措辞都不同，不会误判。
+     * 重试它没有意义：同样的旧 rowVersion 再发一次还是 409，必须让人来选。
+     */
+    val isVersionConflict: Boolean
+        get() = errorCode == "VERSION_CONFLICT" ||
+            (httpStatus == 409 && message.contains("已被他人修改"))
 }
 
+/** HTTP 错误体里两个有用的字段：message 给人看，errorCode 给程序判类型 */
+internal data class ApiErrorBody(val message: String?, val errorCode: String?)
+
 /** 把真正的 HTTP 错误体解析成 ApiException（体里的中文提示比「HTTP 500」有用得多） */
-internal fun HttpException.toApiException(decode: (String) -> String?): ApiException {
+internal fun HttpException.toApiException(decode: (String) -> ApiErrorBody?): ApiException {
     val raw = runCatching { response()?.errorBody()?.string() }.getOrNull()
     val decoded = raw?.let { runCatching { decode(it) }.getOrNull() }
     return ApiException(
         code = code(),
-        errorCode = null,
-        message = decoded?.takeIf { it.isNotBlank() } ?: "请求失败（HTTP ${code()}）",
+        errorCode = decoded?.errorCode,
+        message = decoded?.message?.takeIf { it.isNotBlank() } ?: "请求失败（HTTP ${code()}）",
         httpStatus = code(),
     )
 }

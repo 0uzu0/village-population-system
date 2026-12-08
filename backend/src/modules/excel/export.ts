@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { query, queryOne, execute } from '../../config/db';
 import { requirePermission } from '../../middleware/rbac';
 import { ok, AppError } from '../../utils/response';
-import { buildAgeFilter } from '../../utils/tagQuery';
+import { buildAgeFilter, buildPersonTagFilter } from '../../utils/tagQuery';
 import { buildDisabilityLevelFilter, disabilityLevelLabel } from '../../utils/disability';
 import { formatDateOrEmpty } from '../../utils/date';
 import { activeSql } from '../../utils/personStatus';
@@ -15,7 +15,6 @@ import path from 'path';
 import fs from 'fs';
 import ExcelJS from 'exceljs';
 import { writeAudit } from '../../middleware/audit';
-import { buildPersonTagFilter } from '../../utils/tagQuery';
 
 // ===== 以下内容自 modules/excel.ts 机械搬迁，未改动逻辑 =====
 
@@ -46,6 +45,9 @@ const exportSchema = z.object({
   guardian: z.enum(['YES', 'NO']).optional(),
 });
 
+/** 导出/报表共用的筛选参数（zod 推导，避免两处各声明一遍） */
+export type ExportParams = z.infer<typeof exportSchema>;
+
 /**
  * 重点人群标志列：每个标志由若干 tag_definition.code 命中（任一即视为「是」）。
  *
@@ -61,7 +63,7 @@ const EXPORT_FLAG_ORDER = [
   'is_veteran',
   'is_preferential',
 ];
-const EXPORT_TAG_FLAGS: { key: string; label: string; codes: string[]; alsoDisabilityTable?: boolean }[] =
+export const EXPORT_TAG_FLAGS: { key: string; label: string; codes: string[]; alsoDisabilityTable?: boolean }[] =
   EXPORT_FLAG_ORDER.map((key) => {
     const g = FOCUS_GROUPS.find((x) => x.exportFlagKey === key);
     if (!g) throw new Error(`focusGroups 缺少导出标志列 ${key} 的定义`);
@@ -75,7 +77,7 @@ const EXPORT_TAG_FLAGS: { key: string; label: string; codes: string[]; alsoDisab
   });
 
 /** 导出字段定义（标志列与 EXPORT_TAG_FLAGS 同源，避免键名与表头两处维护） */
-const EXPORT_FIELDS: { key: string; label: string }[] = [
+export const EXPORT_FIELDS: { key: string; label: string }[] = [
   { key: 'person_no', label: '人员编号' },
   { key: 'name', label: '姓名' },
   { key: 'gender', label: '性别' },
@@ -104,22 +106,35 @@ const EXPORT_FIELDS: { key: string; label: string }[] = [
   { key: 'tags', label: '全部标签' },
 ];
 
+// ===== 可复用部分（报表模块直接调用，避免两处各写一份导出逻辑而漂移） =====
+
 /**
- * 导出可选字段目录。
- *
- * 为什么单独开这个接口：字段清单原先在两端各写了一份——后端 EXPORT_FIELDS、
- * 前端 person/index.vue 里的 exportFields。两边已经漂移（前端少了「所属村庄」、
- * 重点人群标志列与「全部标签」），用户勾不到这些列，而后端其实一直支持。
- * 现在前端与 MCP 都从这里取，加字段只改 EXPORT_FIELDS 一处。
+ * 实际导出字段：未指定时取全部字段；不认识的 key 静默丢弃。
+ * 过滤而不是报错，是历史行为——前端旧版本可能传已删除的字段名。
  */
-router.get('/export-fields', requirePermission('excel:export'), (_req: Request, res: Response) => {
-  return ok(res, EXPORT_FIELDS);
-});
+export function resolveExportFields(fields?: string[]): string[] {
+  return (fields && fields.length ? fields : EXPORT_FIELDS.map((f) => f.key)).filter((k) =>
+    EXPORT_FIELDS.some((f) => f.key === k)
+  );
+}
 
-/** 创建导出任务（同步生成文件，记录任务状态与审计） */
-router.post('/export', requirePermission('excel:export'), async (req: Request, res: Response) => {
-  const body = exportSchema.parse(req.body);
+/** 字段 key → 中文表头（按传入顺序） */
+export function exportFieldLabels(fields: string[]): string[] {
+  return fields.map((k) => EXPORT_FIELDS.find((f) => f.key === k)!.label);
+}
 
+/** 标签编码 → 名称映射，用于「全部标签」列把编码还原成中文（报表也复用） */
+export async function loadTagNameMap(): Promise<Map<string, string>> {
+  const tagRows = await query<any>("SELECT code, name FROM tag_definition WHERE object_type = 'PERSON'");
+  return new Map<string, string>(tagRows.map((r: any) => [r.code, r.name]));
+}
+
+/**
+ * 筛选条件 → WHERE 子句 + 参数。
+ * 与人员列表（/api/persons）同一搜索口径，抽出来是为了让报表导出也走这一份，
+ * 避免「筛完导出是另一批人」这个历史坑再次出现。
+ */
+export function buildExportWhere(body: ExportParams): { whereSql: string; params: any[] } {
   const where: string[] = ['1=1'];
   const params: any[] = [];
   // 与人员列表保持同一搜索口径：姓名 / 身份证号 / 手机号（含备用）/ 户籍地址 / 实际居住地址
@@ -128,6 +143,11 @@ router.post('/export', requirePermission('excel:export'), async (req: Request, r
       '(p.name LIKE ? OR p.id_card LIKE ? OR p.phone LIKE ? OR p.phone_backup LIKE ? OR p.hukou_address LIKE ? OR p.live_address LIKE ?)'
     );
     params.push(`%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`);
+    // 与人员列表同一口径：拼音首字母（zs → 张三），仅拉丁字母关键词才追加
+    if (/[a-z]/i.test(body.keyword)) {
+      where.push('p.name_pinyin LIKE ?');
+      params.push(`%${body.keyword.toLowerCase()}%`);
+    }
   }
   if (body.villages) {
     const names = body.villages.split(',').map((s) => s.trim()).filter((s) => s !== '');
@@ -211,22 +231,169 @@ router.post('/export', requirePermission('excel:export'), async (req: Request, r
     params.push(body.maxSubsidy);
   }
 
-  const whereSql = where.join(' AND ');
-  // 导出的可选字段包含残疾信息（残疾类别/等级/证号/监护人），
-  // 无论用户是否勾选都必须能取到，因此这里始终 JOIN，而非按筛选条件决定——
-  // 否则勾选残疾字段导出时会报 Unknown column。
-  // 导出本身已是全表顺序扫描，多一次 LEFT JOIN 的成本可忽略。
-  const fromSql = 'FROM person p LEFT JOIN person_disability pd ON pd.person_id = p.id';
+  return { whereSql: where.join(' AND '), params };
+}
 
-  // 分批读取（避免一次加载上万条到内存）
+/**
+ * 导出的固定 SELECT + JOIN 段。
+ * 导出的可选字段包含残疾信息（残疾类别/等级/证号/监护人），无论用户是否勾选都必须
+ * 能取到，因此这里始终 LEFT JOIN person_disability，而非按筛选条件决定——否则勾选
+ * 残疾字段导出时会报 Unknown column。导出本身已是全表顺序扫描，多一次 LEFT JOIN
+ * 的成本可忽略。
+ */
+const EXPORT_SELECT_SQL = `SELECT p.*, g.name AS grid_name, f.family_no AS family_name,
+        pd.disability_type, pd.disability_level, pd.disability_card,
+        pd.guardian_name, pd.guardian_phone,
+        (SELECT GROUP_CONCAT(td.code)
+           FROM person_tag pt JOIN tag_definition td ON td.id = pt.tag_id
+          WHERE pt.person_id = p.id AND pt.status = 'ACTIVE') AS tag_codes
+ FROM person p LEFT JOIN person_disability pd ON pd.person_id = p.id
+ LEFT JOIN grid g ON g.id=p.grid_id LEFT JOIN family f ON f.id=p.family_id`;
+
+/**
+ * 单行的全部可导出取值（字段 key → 单元格值）。
+ *
+ * 报表模板的字段名与导出字段名不完全相同（grid / family_no / disability_level），
+ * 这里一并给出别名，报表侧就不必再各自写一遍格式化规则。
+ */
+export function toPersonRowValues(row: any, tagNameMap: Map<string, string>): Record<string, any> {
+  const tagCodes = row.tag_codes ? String(row.tag_codes).split(',') : [];
+  const values: Record<string, any> = { ...row };
+  values.gender = row.gender === 'MALE' ? '男' : '女';
+  values.birth_date = formatDateOrEmpty(row.birth_date);
+  values.grid_name = row.grid_name || '';
+  values.family_name = row.family_name || '';
+  values.status = row.status || '';
+  // 残疾等级导出中文全称（一级（极重度）），台账直接可读
+  values.disability_level_label = disabilityLevelLabel(row.disability_level);
+  for (const def of EXPORT_TAG_FLAGS) {
+    // 重点人群标志列：命中任一关联标签编码即为「是」
+    let yes = def.codes.some((c) => tagCodes.includes(c));
+    if (def.alsoDisabilityTable && row.disability_type) yes = true;
+    values[def.key] = yes ? '是' : '否';
+  }
+  values.tags = tagCodes.map((c: string) => tagNameMap.get(c) || c).join('、');
+  // 报表模板使用的字段别名（导出字段表里叫 grid_name / family_name / disability_level_label）
+  values.grid = values.grid_name;
+  values.family_no = values.family_name;
+  values.disability_level = values.disability_level_label;
+  return values;
+}
+
+/** 按字段顺序取单元格（缺失字段给空串，与重构前 `r[k] ?? ''` 一致） */
+export function pickRowCells(values: Record<string, any>, fields: string[]): any[] {
+  return fields.map((k) => values[k] ?? '');
+}
+
+/**
+ * 逐批读取导出行（keyset 游标），每批交给 onBatch 处理，返回总行数。
+ *
+ * 为什么不一次查完：万级人口时把全部行读进内存再写 xlsx 会顶到内存上限；
+ * 用 p.id 游标而不是 LIMIT/OFFSET，越往后翻页也不会退化——OFFSET 需要扫描并丢弃
+ * 前面全部行，万级数据导出时最后几批会明显变慢。
+ */
+export async function streamPersonRecords(
+  body: ExportParams,
+  onBatch: (rows: any[]) => void | Promise<void>
+): Promise<number> {
+  const { whereSql, params } = buildExportWhere(body);
   const BATCH = 2000;
+  let lastId = 0;
+  let total = 0;
+  while (true) {
+    const rows = await query<any>(`${EXPORT_SELECT_SQL}
+         WHERE ${whereSql} AND p.id > ? ORDER BY p.id LIMIT ?`, [...params, lastId, BATCH]);
+    if (!rows.length) break;
+    await onBatch(rows);
+    total += rows.length;
+    if (rows.length < BATCH) break;
+    lastId = Number(rows[rows.length - 1].id);
+  }
+  return total;
+}
+
+/**
+ * 逐批读取「已格式化」的导出行（字段 key → 单元格）。
+ *
+ * 报表模块的列名与导出字段 key 不同（年龄、人群类别等要现算），所以它直接用
+ * streamPersonRecords 拿原始行；这里保留单元格版本供 /excel/export 与
+ * buildPersonRows 复用，两边的筛选、分批、格式化仍然只有一份实现。
+ */
+export async function streamPersonRows(
+  body: ExportParams,
+  fields: string[],
+  onBatch: (cells: any[][]) => void | Promise<void>
+): Promise<number> {
+  const tagNameMap = await loadTagNameMap();
+  return streamPersonRecords(body, (rows) =>
+    onBatch(rows.map((r: any) => pickRowCells(toPersonRowValues(r, tagNameMap), fields)))
+  );
+}
+
+/**
+ * 一次性取出全部行（单元格数组的数组），供需要二次加工的小数据量场景使用
+ * （报表模板）。大数据量导出请直接用 streamPersonRows，避免整表进内存。
+ */
+export async function buildPersonRows(body: ExportParams, fields?: string[]): Promise<any[]> {
+  const cols = fields ?? resolveExportFields(body.fields);
+  const all: any[][] = [];
+  await streamPersonRows(body, cols, (batch) => {
+    for (const cells of batch) all.push(cells);
+  });
+  return all;
+}
+
+/**
+ * 把行写成 xlsx 并直接回给客户端（报表下载用：不落盘、不建 export_task）。
+ * 表头/单元格格式与 /excel/export 保持一致，前端拿到的仍是同一个 xlsx。
+ */
+export async function sendXlsx(
+  res: Response,
+  filename: string,
+  rows: any[][],
+  fields: string[],
+  options: { sheetName?: string; headers?: string[]; asciiName?: string } = {}
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(options.sheetName || '人口档案');
+  ws.addRow(options.headers || exportFieldLabels(fields));
+  ws.getRow(1).font = { bold: true };
+  for (const row of rows) ws.addRow(row);
+  const buf = await wb.xlsx.writeBuffer();
+  // 中文文件名：filename* 按 RFC 5987 编码，filename 留 ASCII 兜底（老客户端只认它）
+  // asciiName 用于报表中心「URL 编码的中文名」这一既有约定
+  const asciiSource = options.asciiName ?? filename;
+  const fallback = asciiSource.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+  );
+  res.send(Buffer.from(buf));
+}
+
+// ===== 路由 =====
+
+/**
+ * 导出可选字段目录。
+ *
+ * 为什么单独开这个接口：字段清单原先在两端各写了一份——后端 EXPORT_FIELDS、
+ * 前端 person/index.vue 里的 exportFields。两边已经漂移（前端少了「所属村庄」、
+ * 重点人群标志列与「全部标签」），用户勾不到这些列，而后端其实一直支持。
+ * 现在前端与 MCP 都从这里取，加字段只改 EXPORT_FIELDS 一处。
+ */
+router.get('/export-fields', requirePermission('excel:export'), (_req: Request, res: Response) => {
+  return ok(res, EXPORT_FIELDS);
+});
+
+/** 创建导出任务（同步生成文件，记录任务状态与审计） */
+router.post('/export', requirePermission('excel:export'), async (req: Request, res: Response) => {
+  const body = exportSchema.parse(req.body);
+  const fields = resolveExportFields(body.fields);
+
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('人口档案');
-  const fields = (body.fields && body.fields.length ? body.fields : EXPORT_FIELDS.map((f) => f.key)).filter((k) => {
-    return EXPORT_FIELDS.some((f) => f.key === k);
-  });
-  const headers = fields.map((k) => EXPORT_FIELDS.find((f) => f.key === k)!.label);
-  ws.addRow(headers);
+  ws.addRow(exportFieldLabels(fields));
   ws.getRow(1).font = { bold: true };
 
   const taskResult = await execute('INSERT INTO export_task (name, status, params, created_by) VALUES (?, ?, ?, ?)', [
@@ -237,56 +404,10 @@ router.post('/export', requirePermission('excel:export'), async (req: Request, r
   ]);
   const taskId = taskResult.insertId;
 
-  // 标签编码 → 名称 映射，用于「全部标签」列把编码还原成中文
-  const tagRows = await query<any>("SELECT code, name FROM tag_definition WHERE object_type = 'PERSON'");
-  const tagNameMap = new Map<string, string>(tagRows.map((r: any) => [r.code, r.name]));
-
   try {
-    // keyset（游标）分页：以 id 为游标逐批前进。
-    // 相比 LIMIT/OFFSET，越往后翻页越不会退化——OFFSET 需要扫描并丢弃前面全部行，
-    // 万级数据导出时最后几批会明显变慢。
-    let lastId = 0;
-    let total = 0;
-    while (true) {
-      const rows = await query<any>(
-        `SELECT p.*, g.name AS grid_name, f.family_no AS family_name,
-                pd.disability_type, pd.disability_level, pd.disability_card,
-                pd.guardian_name, pd.guardian_phone,
-                (SELECT GROUP_CONCAT(td.code)
-                   FROM person_tag pt JOIN tag_definition td ON td.id = pt.tag_id
-                  WHERE pt.person_id = p.id AND pt.status = 'ACTIVE') AS tag_codes
-         ${fromSql} LEFT JOIN grid g ON g.id=p.grid_id LEFT JOIN family f ON f.id=p.family_id
-         WHERE ${whereSql} AND p.id > ? ORDER BY p.id LIMIT ?`,
-        [...params, lastId, BATCH]
-      );
-      if (!rows.length) break;
-      for (const r of rows) {
-        const tagCodes = r.tag_codes ? String(r.tag_codes).split(',') : [];
-        const rowData: any[] = [];
-        for (const k of fields) {
-          if (k === 'gender') rowData.push(r.gender === 'MALE' ? '男' : '女');
-          else if (k === 'birth_date') rowData.push(formatDateOrEmpty(r.birth_date));
-          else if (k === 'grid_name') rowData.push(r.grid_name || '');
-          else if (k === 'family_name') rowData.push(r.family_name || '');
-          else if (k === 'status') rowData.push(r.status || '');
-          // 残疾等级导出中文全称（一级（极重度）），台账直接可读
-          else if (k === 'disability_level_label') rowData.push(disabilityLevelLabel(r.disability_level));
-          else if (k.startsWith('is_')) {
-            // 重点人群标志列：命中任一关联标签编码即为「是」
-            const def = EXPORT_TAG_FLAGS.find((d) => d.key === k);
-            let yes = def ? def.codes.some((c) => tagCodes.includes(c)) : false;
-            if (def?.alsoDisabilityTable && r.disability_type) yes = true;
-            rowData.push(yes ? '是' : '否');
-          } else if (k === 'tags') {
-            rowData.push(tagCodes.map((c: string) => tagNameMap.get(c) || c).join('、'));
-          } else rowData.push(r[k] ?? '');
-        }
-        ws.addRow(rowData);
-        total++;
-      }
-      if (rows.length < BATCH) break;
-      lastId = Number(rows[rows.length - 1].id);
-    }
+    const total = await streamPersonRows(body, fields, (batch) => {
+      for (const cells of batch) ws.addRow(cells);
+    });
 
     const fileName = `population_export_${taskId}.xlsx`;
     const filePath = path.join(UPLOAD_DIR, fileName);

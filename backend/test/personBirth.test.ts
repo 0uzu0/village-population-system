@@ -89,7 +89,9 @@ describe('V013 迁移：回填已有档案的出生日期', () => {
 
 describe('前端录入时即时带出（年龄随身份证更新）', () => {
   it('表单监听身份证号，自动回填出生日期与性别', () => {
-    expect(pageSrc).toContain("import { birthFromIdCard, genderFromIdCard } from '@/utils/idcard';");
+    // v2.7.0 表单补了校验工具，import 里多了两个符号；用逐符号断言代替整行字面量，
+    // 否则每次给同一模块加一个函数都要改这条「行为没变」的回归测试。
+    expect(pageSrc).toMatch(/import \{[^}]*birthFromIdCard[^}]*genderFromIdCard[^}]*\} from '@\/utils\/idcard';/);
     expect(pageSrc).toContain('watch(() => form.idCard');
     expect(pageSrc).toContain('idCardBirth.value = birth;');
     expect(pageSrc).toContain('if (birth) form.birthDate = birth;');

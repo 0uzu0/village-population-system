@@ -1,6 +1,6 @@
 {
   "name": "village-population-backend",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "村级人口与重点人群精细化管理系统 - 后端服务（Node.js + Express + MySQL）",
   "main": "dist/index.js",
   "scripts": {
@@ -13,6 +13,8 @@
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/**/*.cjs\" \"*.mjs\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/**/*.cjs\" \"*.mjs\"",
     "migrate": "tsx src/db/migrate.ts",
+    "backfill:pinyin": "tsx src/db/backfillPinyin.ts",
+    "seed:status-rules": "tsx src/db/seedStatusRules.ts",
     "explain": "node scripts/explain-baseline.cjs",
     "mcp:smoke": "node scripts/mcp-smoke.mjs"
   },
@@ -25,6 +27,7 @@
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.0.1",
     "mysql2": "^3.11.0",
+    "pinyin-pro": "^3.29.5",
     "sharp": "^0.35.5",
     "zod": "^3.23.8"
   },

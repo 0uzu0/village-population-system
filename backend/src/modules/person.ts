@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { randomBytes } from 'crypto';
 import { query, queryOne, execute, withTransaction, pool } from '../config/db';
 import { authMiddleware } from '../middleware/auth';
 import { requirePermission } from '../middleware/rbac';
@@ -10,6 +11,7 @@ import { genPersonNo } from '../utils/id';
 import { DISABILITY_LEVELS } from '../utils/disability';
 import { PERSON_STATUSES, STATUS_LABELS, isActiveStatus, isInactiveStatus } from '../utils/personStatus';
 import { normalizeRelation } from '../utils/relation';
+import { toPinyinInitials } from '../utils/pinyin';
 import { z } from 'zod';
 import { prepareIdentity, toPersonVO, listQuerySchema, buildPersonListQuery } from '../services/personQuery';
 import { syncPersonTags, resolveTagExclusivity } from '../services/personTags';
@@ -277,12 +279,12 @@ router.post('/', requirePermission('person:create'), idempotent('CREATE_PERSON')
     let r: any;
     try {
         [r] = (await conn.query(
-          `INSERT INTO person (person_no, name, former_name, gender, birth_date, id_card, phone, phone_backup,
+          `INSERT INTO person (person_no, name, name_pinyin, former_name, gender, birth_date, id_card, phone, phone_backup,
           hukou_address, live_address, bank_account, subsidy_amount, village, grid_id, family_id, relation,
           status, remark, family_condition, health_assessment, data_source, change_reason, created_by, updated_by)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
-        personNo, body.name, body.formerName || null, body.gender || identity.gender || 'MALE',
+        personNo, body.name, toPinyinInitials(body.name), body.formerName || null, body.gender || identity.gender || 'MALE',
         // 出生日期以身份证为准（年龄口径），无身份证时才用表单填写的值
         identity.birth_date || body.birthDate || null,
         identity.id_card || null, identity.phone || null, identity.phone_backup || null,
@@ -380,6 +382,12 @@ router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON')
       sets.push(`${col} = ?`);
       params.push((body as any)[key] === '' ? null : (body as any)[key]);
     }
+  }
+  // 姓名变更时同步维护拼音索引（拼音检索用）：与 name 同一条 UPDATE 写入，
+  // 否则改了名字的人还会被旧拼音搜到 / 新拼音搜不到。
+  if (body.name !== undefined) {
+    sets.push('name_pinyin = ?');
+    params.push(body.name ? toPinyinInitials(body.name) : null);
   }
   /**
    * 出生日期（决定年龄）以身份证为权威来源，单独处理、不放进 fieldMap：
@@ -569,7 +577,7 @@ router.post('/:id/status', requirePermission('person:status'), async (req: Reque
     // 人口归属标签随状态联动（v2.3）：迁出/死亡停用户籍/流动人口标签，
     // 改回在册时恢复最近一次被联动停用的那一枚。
     // 与 family_member 的标记放在同一事务：状态改成功而标签没改会造成口径矛盾。
-    const tagSync = await syncPopulationTagsOnStatusChange(conn, id, status, req.user!.id);
+    const tagSync = await syncPopulationTagsOnStatusChange(conn, id, status, req.user!.id, existing.status);
     return { familySync, tagSync, headVacated };
   });
   const { familySync, tagSync, headVacated } = sync;
@@ -630,6 +638,10 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
   let tagRestored = 0;
   const inactive = isInactiveStatus(status);
 
+  // 撤销快照：记录每个真正发生变更的人的「原状态 + 原状态日期 + 原变更原因」。
+  // 只在事务提交成功后落令牌，避免回滚了却留下可撤销令牌。
+  const undoItems: { id: number; oldStatus: string; oldStatusDate: string | null; oldReason: string | null }[] = [];
+
   // 变更前记下这批人所属的家庭：变更后一次性统计其中有多少户已无在册成员
   // （逐人算什么会多出 N 次 COUNT，500 人的批次上很明显）
   let familiesEmptied = 0;
@@ -638,9 +650,15 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
 
   await withTransaction(async (conn) => {
     for (const pid of personIds) {
-      const [rows] = (await conn.query('SELECT status FROM person WHERE id = ?', [pid])) as any[];
+      const [rows] = (await conn.query('SELECT status, status_date, change_reason FROM person WHERE id = ?', [pid])) as any[];
       const current = rows[0]?.status;
       if (!current || current === status) { skipped++; continue; }
+      undoItems.push({
+        id: Number(pid),
+        oldStatus: String(current),
+        oldStatusDate: rows[0].status_date ? String(rows[0].status_date) : null,
+        oldReason: rows[0].change_reason ? String(rows[0].change_reason) : null,
+      });
       await conn.query(
         'UPDATE person SET status = ?, status_date = ?, change_reason = ?, updated_by = ? WHERE id = ?',
         [status, effectiveDate, reason || null, req.user!.id, pid]
@@ -653,7 +671,7 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
       // 与单条状态变更共用同一个联动函数：批量接口曾因「只改单条」漏过口径，
       // 这里不允许再各写一份。
       await markFamilyMemberOnStatusChange(conn, pid, status, effectiveDate);
-      const tagSync = await syncPopulationTagsOnStatusChange(conn, pid, status, req.user!.id);
+      const tagSync = await syncPopulationTagsOnStatusChange(conn, pid, status, req.user!.id, current);
       tagCleared += tagSync.cleared;
       tagRestored += tagSync.restored;
       changed++;
@@ -666,6 +684,19 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
       headVacated = await findVacatedHeads(conn, personIds);
     }
   });
+
+  // 事务提交成功后再落撤销令牌：令牌保存的是「改回旧值」所需的最小快照，
+  // 撤销时逐条重新跑家庭/标签联动，和手工逐人改回的口径一致。
+  let undoToken: string | null = null;
+  const UNDO_TTL_SECONDS = Number(process.env.BATCH_UNDO_TTL_SECONDS ?? 3600);
+  if (undoItems.length) {
+    undoToken = randomBytes(24).toString('hex');
+    await execute(
+      `INSERT INTO person_batch_undo (token, user_id, action, payload, expires_at)
+       VALUES (?, ?, 'BATCH_STATUS', ?, DATE_ADD(NOW(), INTERVAL ? SECOND))`,
+      [undoToken, req.user!.id, JSON.stringify({ items: undoItems, newStatus: status }), UNDO_TTL_SECONDS]
+    );
+  }
 
   await writeAudit({ userId: req.user!.id, username: req.user!.username, action: 'person:batch-status', request: { count: personIds.length, status, statusDate: effectiveDate, reason }, result: 'SUCCESS', ip: req.ip });
   // 灭户数单独报出来：批量登记死亡后「家庭总数为什么少了 N 户」要能对上账
@@ -686,6 +717,8 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
       // 明细截 20 条够前端提示用；计数单独给，避免「提示里只有 20 户」被当成全部
       headVacated: needHead.slice(0, 20),
       headVacatedCount: needHead.length,
+      undoToken,
+      undoExpiresInSeconds: undoToken ? UNDO_TTL_SECONDS : 0,
     },
     [
       baseMsg,
@@ -694,6 +727,74 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
     ]
       .filter(Boolean)
       .join('；')
+  );
+});
+
+/**
+ * 撤销批量状态变更。
+ *
+ * 只允许令牌所属操作者在有效期内撤销一次；撤销逐条走与正向相同的
+ * 家庭/标签联动和变更日志，不另写一套口径。令牌用事务内条件 UPDATE 抢占，
+ * 连点两次也只有第一次生效。
+ */
+router.post('/batch-status/undo', requirePermission('person:status'), async (req: Request, res: Response) => {
+  const schema = z.object({ token: z.string().min(1).max(64) });
+  const { token } = schema.parse(req.body);
+
+  const [rows] = (await query(
+    `SELECT user_id, action, payload, used, expires_at FROM person_batch_undo WHERE token = ?`,
+    [token]
+  )) as any[];
+  const record = rows[0];
+  if (!record) throw new AppError('撤销令牌不存在', 404, 'UNDO_NOT_FOUND');
+  if (Number(record.user_id) !== Number(req.user!.id)) throw new AppError('只能撤销本人执行的操作', 403, 'UNDO_FORBIDDEN');
+  if (Number(record.used) === 1) throw new AppError('该操作已撤销，不能重复撤销', 409, 'UNDO_ALREADY_USED');
+  if (new Date(record.expires_at).getTime() <= Date.now()) throw new AppError('撤销令牌已过期', 409, 'UNDO_EXPIRED');
+  if (record.action !== 'BATCH_STATUS') throw new AppError('不支持的撤销操作类型', 400, 'UNDO_UNSUPPORTED');
+
+  const payload = typeof record.payload === 'string' ? JSON.parse(record.payload) : record.payload;
+  const items: { id: number; oldStatus: string; oldStatusDate: string | null; oldReason: string | null }[] = payload?.items || [];
+  if (!Array.isArray(items) || !items.length) throw new AppError('撤销数据无效', 500, 'UNDO_INVALID_PAYLOAD');
+
+  let restored = 0;
+  let skipped = 0;
+  let tagCleared = 0;
+  let tagRestored = 0;
+  await withTransaction(async (conn) => {
+    // 抢占令牌：条件 UPDATE 保证并发下只有一个请求拿到撤销权
+    const [claim] = (await conn.query(
+      'UPDATE person_batch_undo SET used = 1 WHERE token = ? AND used = 0 AND expires_at > NOW()',
+      [token]
+    )) as any[];
+    if (!claim?.affectedRows) throw new AppError('该操作已撤销或令牌已过期', 409, 'UNDO_CONFLICT');
+
+    for (const item of items) {
+      const [curRows] = (await conn.query('SELECT status FROM person WHERE id = ?', [item.id])) as any[];
+      const current = curRows[0]?.status;
+      // 只在人员仍停在批量变更后的状态时回滚；期间又被手工改过就不覆盖别人的决定
+      if (!current || current !== payload.newStatus) { skipped++; continue; }
+      await conn.query(
+        'UPDATE person SET status = ?, status_date = ?, change_reason = ?, updated_by = ? WHERE id = ?',
+        [item.oldStatus, item.oldStatusDate, item.oldReason, req.user!.id, item.id]
+      );
+      await conn.query(
+        `INSERT INTO person_change_log (person_id, field_name, old_value, new_value, change_type, reason, operator_id)
+         VALUES (?, 'status', ?, ?, 'STATUS_CHANGE', ?, ?)`,
+        [item.id, current, item.oldStatus, '撤销批量状态变更', req.user!.id]
+      );
+      await markFamilyMemberOnStatusChange(conn, item.id, item.oldStatus, item.oldStatusDate);
+      const tagSync = await syncPopulationTagsOnStatusChange(conn, item.id, item.oldStatus, req.user!.id, current);
+      tagCleared += tagSync.cleared;
+      tagRestored += tagSync.restored;
+      restored++;
+    }
+  });
+
+  await writeAudit({ userId: req.user!.id, username: req.user!.username, action: 'person:batch-status-undo', request: { token, restored, skipped }, result: 'SUCCESS', ip: req.ip });
+  return ok(
+    res,
+    { restored, skipped, tagCleared, tagRestored },
+    skipped ? `已撤销 ${restored} 人，${skipped} 人期间状态已变化，未覆盖` : `已撤销 ${restored} 人的状态变更`
   );
 });
 

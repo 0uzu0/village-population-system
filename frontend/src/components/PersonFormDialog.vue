@@ -30,7 +30,7 @@
         <el-form :model="form" label-width="100px">
           <el-row :gutter="16">
             <el-col :span="12"
-              ><el-form-item label="姓名" required><el-input v-model="form.name" /></el-form-item
+              ><el-form-item label="姓名" required><el-input ref="nameInputRef" v-model="form.name" placeholder="回车跳到身份证号" @keyup.enter="focusIdCard" /></el-form-item
             ></el-col>
             <el-col :span="12"
               ><el-form-item label="曾用名"><el-input v-model="form.formerName" /></el-form-item
@@ -44,7 +44,11 @@
             >
             <el-col :span="12">
               <el-form-item label="身份证号"
-                ><el-input v-model="form.idCard" placeholder="选填，自动校验"
+                ><el-input
+                  ref="idCardInputRef"
+                  v-model="form.idCard"
+                  placeholder="选填，自动校验"
+                  @keyup.enter="saveForm"
               /></el-form-item>
             </el-col>
             <el-col :span="12">
@@ -234,19 +238,26 @@
       </el-tab-pane>
     </el-tabs>
     <template #footer>
-      <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="saving" @click="saveForm">保存</el-button>
+      <div class="dialog-footer">
+        <el-checkbox v-if="!isEdit" v-model="continuous" class="continuous">
+          连续录入（保存后保留弹窗，只清空姓名与身份证号）
+        </el-checkbox>
+        <div class="footer-actions">
+          <el-button @click="emit('update:modelValue', false)">取消</el-button>
+          <el-button type="primary" :loading="saving" @click="saveForm">保存</el-button>
+        </div>
+      </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
-import { personApi, tagApi } from '@/api';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { personApi, qualityApi, tagApi } from '@/api';
 import { RELATION_OPTIONS } from '@/utils/format';
 import { DISABILITY_LEVELS, DISABILITY_TYPES } from '@/utils/disability';
-import { birthFromIdCard, genderFromIdCard } from '@/utils/idcard';
+import { birthFromIdCard, genderFromIdCard, isValidIdCard, isValidPhone } from '@/utils/idcard';
 
 /**
  * personId 为空 = 新增；有值 = 编辑该人员（打开时拉详情回填）。
@@ -265,6 +276,10 @@ const emit = defineEmits<{
 const isEdit = computed(() => !!props.personId);
 
 const saving = ref(false);
+/** 连续录入：村里常一口气录十几个人，保存后不关窗、只清掉换人的字段，省掉反复点新增 */
+const continuous = ref(true);
+const nameInputRef = ref<any>(null);
+const idCardInputRef = ref<any>(null);
 /** 打开弹窗到详情回填完成之间的占位：编辑模式要等一次 detail 请求 */
 const loadingForm = ref(false);
 const formTab = ref('basic');
@@ -461,9 +476,103 @@ async function onOpen() {
   }
 }
 
+function focusIdCard(): void {
+  idCardInputRef.value?.focus?.();
+}
+
+/**
+ * 提交前校验。
+ *
+ * 为什么不写成 el-form 的 rules：三块页签各是一个 el-form，rules 分散三处容易漏；
+ * 而且「出生日期不能晚于今天」这类跨字段规则用 rules 写比直接比字符串更绕。
+ * 校验全部前置在这里，保证任何一次保存走的都是同一套规则。
+ */
+function validateForm(): string | null {
+  if (!String(form.name || '').trim()) return '请填写姓名';
+
+  const idCard = String(form.idCard || '').trim().toUpperCase();
+  if (idCard && !isValidIdCard(idCard)) {
+    return idCard.length === 18 || idCard.length === 15
+      ? '身份证号校验位不对，请核对是否抄错一位'
+      : '身份证号应为 18 位（老号 15 位）';
+  }
+
+  const phones: Array<[unknown, string]> = [
+    [form.phone, '联系电话'],
+    [form.phoneBackup, '备用手机号'],
+    [form.guardianPhone, '监护人手机'],
+  ];
+  for (const [value, label] of phones) {
+    const v = String(value || '').trim();
+    if (v && !isValidPhone(v)) return `${label}格式不正确（应为 11 位手机号）`;
+  }
+
+  const birthDate = String(form.birthDate || '').trim();
+  if (birthDate) {
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    // 日期都是 YYYY-MM-DD 定长串，直接比字符串就是比日期
+    if (birthDate > today) return '出生日期不能晚于今天';
+  }
+
+  return null;
+}
+
+/**
+ * 保存前查重。
+ *
+ * 只提醒不拦截：村里同名同姓、双胞胎都真实存在，硬拦会把真数据挡在门外；
+ * 但「同名 + 同生日 / 同家庭」几乎都是同一个人录了两遍，值得让录入的人看一眼。
+ */
+async function confirmNoDuplicate(): Promise<boolean> {
+  const name = String(form.name || '').trim();
+  if (!name) return true;
+  try {
+    const res = await qualityApi.duplicates({
+      name,
+      birthDate: form.birthDate || null,
+      familyId: form.familyId || null,
+    });
+    const list: any[] = (res.data as any)?.list || [];
+    if (!list.length) return true;
+    const detail = list
+      .slice(0, 5)
+      .map((p) => `${p.name}｜${p.birthDate || '生日不详'}｜${p.village || '村庄不详'}｜${p.reason}`)
+      .join('\n');
+    return await ElMessageBox.confirm(
+      `已有 ${list.length} 个疑似重复的人员：\n\n${detail}\n\n确认这是另一个人，继续保存吗？`,
+      '疑似重复',
+      { type: 'warning', confirmButtonText: '继续保存', cancelButtonText: '返回修改' }
+    )
+      .then(() => true)
+      .catch(() => false);
+  } catch {
+    // 查重只是辅助：接口异常不该阻断建档
+    return true;
+  }
+}
+
+/** 连续录入时只清「换人必变」的字段，网格/村庄/家庭保留——同一批人往往同村同网格 */
+function resetForNext(): void {
+  form.name = '';
+  form.idCard = '';
+  form.formerName = '';
+  form.phone = '';
+  form.phoneBackup = '';
+  form.birthDate = '';
+  form.gender = '';
+  form.remark = '';
+  formTab.value = 'basic';
+  nextTick(() => nameInputRef.value?.focus?.());
+}
+
 async function saveForm() {
-  if (!form.name) {
-    ElMessage.warning('请填写姓名');
+  const invalid = validateForm();
+  if (invalid) {
+    ElMessage.warning(invalid);
+    formTab.value = 'basic';
     return;
   }
   saving.value = true;
@@ -485,17 +594,25 @@ async function saveForm() {
     if (props.personId) {
       await personApi.update(props.personId, payload);
       ElMessage.success('保存成功');
-    } else {
-      const res: any = await personApi.create(payload);
-      // 未填身份证号时后端不建正式档案，把这个人转入「待核查」待补录
-      if (res?.data?.pending) {
-        ElMessage.warning('未填写身份证号，已转入待核查人员；补录身份证后可确认入库');
-      } else {
-        ElMessage.success('保存成功');
-      }
+      emit('update:modelValue', false);
+      emit('saved');
+      return;
     }
-    emit('update:modelValue', false);
+    if (!(await confirmNoDuplicate())) return;
+    const res: any = await personApi.create(payload);
+    // 未填身份证号时后端不建正式档案，把这个人转入「待核查」待补录
+    if (res?.data?.pending) {
+      ElMessage.warning('未填写身份证号，已转入待核查人员；补录身份证后可确认入库');
+    } else {
+      ElMessage.success('保存成功');
+    }
     emit('saved');
+    if (continuous.value) {
+      resetForNext();
+      ElMessage.info('已保存，可继续录入下一位');
+    } else {
+      emit('update:modelValue', false);
+    }
   } finally {
     saving.value = false;
   }
@@ -513,5 +630,20 @@ async function saveForm() {
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
   line-height: 1.5;
+}
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.continuous {
+  font-size: var(--font-size-sm, 13px);
+  color: var(--color-text-secondary, #909399);
+}
+.footer-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 </style>

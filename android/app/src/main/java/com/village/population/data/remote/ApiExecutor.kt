@@ -71,9 +71,14 @@ class ApiExecutor(
         try {
             block()
         } catch (e: HttpException) {
-            // 真正的 HTTP 错误：把体里的 message 解出来再抛
+            // 真正的 HTTP 错误：把体里的 message 与 errorCode 都解出来再抛。
+            // errorCode 不能丢——409 有好几种（版本冲突 / 身份证重复 / 幂等冲突），
+            // 只有它能把「该让人来选」的那一种认出来。
             throw e.toApiException { raw ->
-                runCatching { json.decodeFromString(VoidEnvelope.serializer(), raw).message }.getOrNull()
+                runCatching {
+                    val env = json.decodeFromString(VoidEnvelope.serializer(), raw)
+                    ApiErrorBody(env.message, env.errorCode)
+                }.getOrNull()
             }.also { if (it.isUnauthorized) onUnauthorized(it.message) }
         } catch (e: IOException) {
             // 网络层异常（连不上、超时、DNS）原样抛出，由上层翻译成「网络不可用」

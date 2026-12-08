@@ -36,6 +36,39 @@ export function birthFromIdCard(id: string): string | null {
   return `${y}-${m}-${d}`;
 }
 
+/** 18 位身份证校验位权重与校验码（GB 11643） */
+const ID_WEIGHTS = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+const ID_CHECK_CODES = '10X98765432';
+
+/**
+ * 判断身份证号是否有效。
+ *
+ * 录入时就挡住错号，比事后在数据质量看板里逐条修便宜得多：
+ * 校验位能捞掉九成以上手误（邻位颠倒、漏一位、改一位）。
+ * 15 位老号只校验结构（当年没有校验位），仍允许录入。
+ */
+export function isValidIdCard(id: string): boolean {
+  const value = String(id || '').trim().toUpperCase();
+  if (!value) return false;
+  if (value.length === 15) {
+    return /^\d{15}$/.test(value) && birthFromIdCard(value) !== null;
+  }
+  if (value.length !== 18) return false;
+  if (!/^\d{17}[\dX]$/.test(value)) return false;
+  // 出生日期段必须真实存在，否则 18 位号码也可能校验位正确
+  if (birthFromIdCard(value) === null) return false;
+  let sum = 0;
+  for (let i = 0; i < 17; i += 1) sum += Number(value[i]) * ID_WEIGHTS[i];
+  return ID_CHECK_CODES[sum % 11] === value[17];
+}
+
+/** 大陆手机号：11 位、1 开头、第二位 3-9 */
+export function isValidPhone(phone: string): boolean {
+  const value = String(phone || '').trim();
+  if (!value) return false;
+  return /^1[3-9]\d{9}$/.test(value);
+}
+
 /** 从身份证提取性别：MALE / FEMALE */
 export function genderFromIdCard(id: string): 'MALE' | 'FEMALE' | null {
   const value = String(id || '').trim();

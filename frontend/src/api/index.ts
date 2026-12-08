@@ -16,6 +16,7 @@ export const personApi = {
   update: (id: number, data: ApiPayload) => put(`/persons/${id}`, data),
   changeStatus: (id: number, data: ApiPayload) => post(`/persons/${id}/status`, data),
   batchStatus: (data: ApiPayload) => post('/persons/batch-status', data),
+  undoBatchStatus: (token: string) => post('/persons/batch-status/undo', { token }),
   changes: (id: number) => get(`/persons/${id}/changes`),
   addTag: (id: number, data: ApiPayload) => post(`/persons/${id}/tags`, data),
   removeTag: (id: number, linkId: number) => del(`/persons/${id}/tags/${linkId}`),
@@ -130,6 +131,8 @@ export const userApi = {
 export const auditApi = {
   list: (params: ListParams) => get<PageResult>('/audit-logs', params),
   dicts: (type: string) => get(`/audit-logs/dicts/${type}`),
+  /** 导出 CSV 归档；responseType 必须是 blob，否则拦截器会把二进制当 JSON 解析 */
+  exportCsv: (params: ListParams) => request.get('/audit-logs/export', { params, responseType: 'blob' }),
 };
 
 // ===== AI 接入（MCP）=====
@@ -171,4 +174,42 @@ export const fileApi = {
   listByBiz: (bizType: 'PERSON' | 'LEDGER', bizId: number, pageSize = 100) =>
     get<PageResult>('/files', { bizType, bizId, pageSize }),
   remove: (id: number) => del(`/files/${id}`),
+};
+
+// ===== 数据质量 =====
+/**
+ * 数据质量看板。
+ *
+ * 为什么放在后端算：九类问题（缺身份证/缺手机/未挂网格/未挂家庭/缺出生日期/
+ * 年龄异常/状态与标签矛盾/地址重复/无标签）的判定口径必须与人口列表、重点人群、
+ * 导出完全一致——口径写在前端就会出现「看板说 12 人缺身份证，点进去只有 9 人」。
+ * 后端把条件抽成一个 `issueCondition()`，看板计数与待修列表共用同一份 SQL。
+ */
+export const qualityApi = {
+  summary: () => get('/quality/summary'),
+  list: (params: ListParams) => get<PageResult>('/quality/list', params),
+  /** 保存前的疑似重复提醒：传姓名/出生日期/家庭/身份证任意组合 */
+  duplicates: (data: ApiPayload) => post('/quality/duplicates', data),
+  /** 批量操作前的「影响预览」，返回将影响多少人、其中谁有补贴/附件/户主身份 */
+  batchPreview: (data: ApiPayload) => post('/quality/batch-preview', data),
+};
+
+// ===== 报表中心 =====
+export const reportApi = {
+  templates: () => get('/reports/templates'),
+  /** 返回 xlsx 二进制（用 responseType: 'blob'） */
+  export: (data: ApiPayload) => request.post('/reports/export', data, { responseType: 'blob' }),
+  monthly: (month?: string) => get('/reports/monthly', month ? { month } : undefined),
+  monthlyList: (limit = 12) => get('/reports/monthly/list', { limit }),
+  monthlySnapshot: (data: ApiPayload) => post('/reports/monthly/snapshot', data),
+};
+
+// ===== 状态联动规则 =====
+export const statusRuleApi = {
+  list: () => get('/status-rules'),
+  create: (data: ApiPayload) => post('/status-rules', data),
+  update: (id: number, data: ApiPayload) => put(`/status-rules/${id}`, data),
+  remove: (id: number) => del(`/status-rules/${id}`),
+  /** 把代码里硬编码的两条默认规则写进表（升级后首次使用） */
+  seed: () => post('/status-rules/seed'),
 };

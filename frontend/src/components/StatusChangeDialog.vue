@@ -53,9 +53,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, h, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElButton, ElMessage, ElMessageBox, ElNotification } from 'element-plus';
 import { personApi } from '@/api';
 import { relationLabel, escapeHtml } from '@/utils/format';
 import {
@@ -152,6 +152,57 @@ async function promptVacatedHeads(rows: any[]) {
   }
 }
 
+/**
+ * 批量状态变更后的撤销入口。
+ *
+ * 用 ElNotification 而不是 ElMessage：撤销是有有效期的一次性动作，
+ * 消息条一闪而过就来不及点；通知能停留 30 秒，并带一个「撤销」按钮。
+ * 注意：撤销只在当前页面会话里有效——刷新后令牌还在服务端，但没有 UI 入口，
+ * 需要撤销就重新批量选中这几个人改回（后端仍会记录变更日志）。
+ */
+function notifyUndo(token: string, ttlSeconds: number) {
+  const minutes = Math.max(1, Math.round(ttlSeconds / 60));
+  let undoing = false;
+  const notification = ElNotification({
+    title: '批量状态已变更',
+    message: () =>
+      h('div', { style: 'line-height:1.6' }, [
+        h('div', null, `${minutes} 分钟内可撤销本次批量变更`),
+        h(
+          ElButton,
+          {
+            size: 'small',
+            type: 'primary',
+            loading: undoing,
+            style: 'margin-top:8px',
+            onClick: async () => {
+              if (undoing) return;
+              undoing = true;
+              try {
+                await ElMessageBox.confirm('确定撤销这次批量状态变更吗？期间被手工改过的人不会被覆盖。', '撤销批量变更', {
+                  type: 'warning',
+                  confirmButtonText: '确定撤销',
+                  cancelButtonText: '取消',
+                });
+                const res: any = await personApi.undoBatchStatus(token);
+                notification.close();
+                ElMessage.success(res?.message || '已撤销');
+                emit('done');
+              } catch (err: any) {
+                if (err !== 'cancel' && err?.message) ElMessage.error(err.message || '撤销失败');
+              } finally {
+                undoing = false;
+              }
+            },
+          },
+          { default: () => '撤销' }
+        ),
+      ]),
+    duration: Math.max(5000, ttlSeconds * 1000),
+    type: 'success',
+  });
+}
+
 async function submit() {
   if (!form.status) { ElMessage.warning('请选择要变更为的状态'); return; }
   if (!props.persons.length) return;
@@ -168,8 +219,14 @@ async function submit() {
     emit('update:modelValue', false);
     emit('done');
     ElMessage.success(res?.message || '状态已更新');
-    // 放在关闭之后弹：先关表单再问户主，避免两层弹窗叠在一起
-    await promptVacatedHeads(res?.data?.headVacated || []);
+    // 批量变更给出限时撤销入口：如果这批人里有户主离户，先处理户主提示，
+    // 撤销入口随后弹出（两个都是弹层，叠一起会互相遮挡）。
+    if (isBatch.value && res?.data?.undoToken) {
+      await promptVacatedHeads(res?.data?.headVacated || []);
+      notifyUndo(res.data.undoToken, Number(res.data.undoExpiresInSeconds) || 3600);
+    } else {
+      await promptVacatedHeads(res?.data?.headVacated || []);
+    }
   } finally {
     saving.value = false;
   }

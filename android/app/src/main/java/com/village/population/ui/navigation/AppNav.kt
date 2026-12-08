@@ -47,6 +47,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.village.population.ui.LocalAppContainer
 import com.village.population.ui.components.LoadingBox
+import com.village.population.ui.components.SyncConflictHost
 import com.village.population.ui.screens.capture.CaptureScreen
 import com.village.population.ui.screens.home.HomeScreen
 import com.village.population.ui.screens.login.LoginScreen
@@ -197,6 +198,12 @@ fun AppRoot() {
         state = updateController.state,
         onDismiss = updateController::dismiss,
         onDownload = updateController::download,
+    )
+
+    // 同步冲突同理挂最外层：冲突可能是在别的页面（或上一次启动）里产生的，
+    // 只有全局弹窗才能保证用户一进来就被问到，而不是永远留在队列里没人管
+    SyncConflictHost(
+        onMessage = { text -> scope.launch { snackbarHostState.showSnackbar(text) } },
     )
 
     if (!ready) {

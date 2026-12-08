@@ -14,7 +14,11 @@ ENV_FILE="$DEPLOY_DIR/.env"
 # 读取 HTTP_PORT（与 docker-compose.yml 的端口映射保持一致）
 HTTP_PORT="80"
 if [ -f "$ENV_FILE" ]; then
-  HTTP_PORT="$(grep -E '^HTTP_PORT=' "$ENV_FILE" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'")"
+  # 末尾的 `|| true` 不能省：脚本开了 set -o pipefail，而 .env 里没有 HTTP_PORT 行
+  # （老部署很常见，端口默认 80）时 grep 的退出码是 1，会让整条管道返回 1，
+  # 叠加 set -e 就会让脚本在没有任何输出的情况下静默 exit 1 —— update.sh 正是靠退出码
+  # 判断健康与否，会把它误判成「服务不健康」并触发回滚。这里失败时必须回落到默认 80。
+  HTTP_PORT="$(grep -E '^HTTP_PORT=' "$ENV_FILE" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" || true)"
   HTTP_PORT="${HTTP_PORT:-80}"
 fi
 

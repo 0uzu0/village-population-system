@@ -15,8 +15,16 @@ sealed interface SyncOutcome {
     /** 没登录，不处理 */
     data object NotSignedIn : SyncOutcome
 
-    /** 全部/部分处理完成。[exhausted] > 0 表示有记录重试到头了，需要用户手动处理 */
-    data class Done(val sent: Int, val exhausted: Int, val shouldRetry: Boolean) : SyncOutcome
+    /**
+     * 全部/部分处理完成。[exhausted] > 0 表示有记录重试到头了，需要用户手动处理；
+     * [conflict] > 0 表示有记录卡在行版本冲突上，等用户在冲突对话框里二选一。
+     */
+    data class Done(
+        val sent: Int,
+        val exhausted: Int,
+        val shouldRetry: Boolean,
+        val conflict: Int = 0,
+    ) : SyncOutcome
 
     /** 网络仍然不通，本次中止（保留重试次数，等系统再次调度） */
     data class NetworkDown(val sent: Int, val remaining: Int) : SyncOutcome
@@ -44,6 +52,11 @@ class SyncEngine(
      * 「平时不会走、一出问题就难查」的路径，恰恰最需要测试覆盖。
      */
     private val tokenProvider: () -> String?,
+    /**
+     * 冲突处理器。给默认 null 是为了让单元测试与纯逻辑场景可以不要它；
+     * 为 null 时 409 退回旧行为（标记到底、留在队列里），不会崩。
+     */
+    private val conflictResolver: ConflictResolver? = null,
 ) {
     /** WorkManager 与手动同步可能同时触发；串行化，防止同一队列被并发重放两次 */
     private val runMutex = Mutex()
@@ -57,6 +70,8 @@ class SyncEngine(
         var sent = 0
         for (op in ops) {
             if (op.exhausted) continue
+            // 已经标了冲突的操作在等用户裁决，重放它只会再撞一次 409
+            if (op.conflict != null) continue
             try {
                 replayer.replay(op)
                 queue.removeWithFile(op)
@@ -64,6 +79,12 @@ class SyncEngine(
             } catch (e: ApiException) {
                 if (e.isUnauthorized) {
                     return SyncOutcome.SessionExpired(sent, queue.count())
+                }
+                // 行版本冲突必须排在最前面判断：它的 retryable 是 false，
+                // 落到下面那个 else 就会被当成「业务错误、重试到底」——
+                // 用户看到的就是「改了半天，队列里一条红字，改的内容没了」。
+                if (conflictResolver != null && conflictResolver.markConflict(op, e)) {
+                    continue
                 }
                 if (e.retryable) {
                     val next = op.copy(attempts = op.attempts + 1, lastError = e.message)
@@ -84,7 +105,9 @@ class SyncEngine(
         return SyncOutcome.Done(
             sent = sent,
             exhausted = remaining.count { it.exhausted },
-            shouldRetry = remaining.any { !it.exhausted },
+            // 冲突项不算「还要再试」：它等的是人，不是网络，让 Worker 一直 retry 只是白耗电
+            shouldRetry = remaining.any { !it.exhausted && it.conflict == null },
+            conflict = remaining.count { it.conflict != null },
         )
     }
 }

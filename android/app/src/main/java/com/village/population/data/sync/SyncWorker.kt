@@ -33,7 +33,13 @@ class SyncWorker(
         return runCatching {
             val container = (applicationContext as PopApplication).container
             when (val outcome = container.syncEngine.run()) {
-                is SyncOutcome.Done -> if (outcome.shouldRetry) Result.retry() else Result.success()
+                is SyncOutcome.Done -> {
+                    // 只有真的推上去过东西才刷新「最后同步时间」：
+                    // 空跑一轮也记时间的话，状态条会一直显示「刚刚同步」，
+                    // 而实际上队列里那条卡住的操作可能已经躺了一星期。
+                    if (outcome.sent > 0) container.settings.markSynced()
+                    if (outcome.shouldRetry) Result.retry() else Result.success()
+                }
                 // 网络不通交给 WorkManager 的退避策略重排
                 is SyncOutcome.NetworkDown -> Result.retry()
                 // 登录态失效不是「失败」：重试也不会好，等用户重新登录后手动触发
