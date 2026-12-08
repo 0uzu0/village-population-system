@@ -322,16 +322,13 @@ const form = reactive<any>(emptyForm());
  */
 const idCardBirth = ref<string | null>(null);
 
-watch(
-  () => form.idCard,
-  (val: string) => {
-    const birth = birthFromIdCard(val || '');
-    idCardBirth.value = birth;
-    if (birth) form.birthDate = birth;
-    const g = genderFromIdCard(val || '');
-    if (g) form.gender = g;
-  }
-);
+watch(() => form.idCard, (val: string) => {
+  const birth = birthFromIdCard(val || '');
+  idCardBirth.value = birth;
+  if (birth) form.birthDate = birth;
+  const g = genderFromIdCard(val || '');
+  if (g) form.gender = g;
+});
 
 const personTags = computed(() => commonTags.value.filter((t: any) => t.object_type === 'PERSON' && t.enabled === 1));
 
