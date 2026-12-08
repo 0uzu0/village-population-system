@@ -549,10 +549,14 @@ router.post('/:id/status', requirePermission('person:status'), async (req: Reque
     throw new AppError(`该人员当前已是「${STATUS_LABELS[status]}」状态`, 400, 'NO_CHANGE');
   }
 
-  // 生效日期：不传时非在册默认取当天（死亡/迁出当天），改回在册则清空
-  const effectiveDate = statusDate === null
-    ? null
-    : statusDate || (isInactiveStatus(status) ? today() : null);
+  // 生效日期：详细设置里明确传 null 表示清空（改回在册）；没传日期（行内快捷
+  // 变更，未打开详细设置）一律默认当天，不再只对迁出/死亡兜底——迁入、改回
+  // 在册同样要留「哪天办的」这笔账。默认值同时在变更记录里写明，见 logReason。
+  const effectiveDate = statusDate === null ? null : statusDate || today();
+  const dateNote = statusDate || !effectiveDate
+    ? ''
+    : `生效日期：${effectiveDate}（未选日期，默认当天）`;
+  const logReason = [reason, dateNote].filter(Boolean).join('；') || null;
 
   const sync = await withTransaction(async (conn) => {
     await conn.query(
@@ -562,7 +566,7 @@ router.post('/:id/status', requirePermission('person:status'), async (req: Reque
     await conn.query(
       `INSERT INTO person_change_log (person_id, field_name, old_value, new_value, change_type, reason, operator_id)
        VALUES (?, 'status', ?, ?, 'STATUS_CHANGE', ?, ?)`,
-      [id, existing.status, status, reason || null, req.user!.id]
+      [id, existing.status, status, logReason, req.user!.id]
     );
     // 家庭成员关联随状态联动（utils/familyMembership.ts 是唯一实现）：
     // - 转为非在册（迁出/死亡）→ 关联标记离开，leave_date 记状态生效日期；
@@ -592,6 +596,9 @@ router.post('/:id/status', requirePermission('person:status'), async (req: Reque
         needHead[0].candidate ? `建议由${needHead[0].candidate.name}接任，` : ''
       }请到家庭页改选户主`
     : '';
+  // 灭户必须说出来：操作者看到「家庭总数少了 1」时，要能对上是谁造成的
+  // 提示语带上生效日期：快捷变更默认当天，当场就能核对「哪天办的」
+  const dateSuffix = effectiveDate ? `（生效日期 ${effectiveDate}）` : '';
   return ok(
     res,
     {
@@ -604,10 +611,9 @@ router.post('/:id/status', requirePermission('person:status'), async (req: Reque
       familyEmptied: familySync.familyEmptied,
       headVacated,
     },
-    // 灭户必须说出来：操作者看到「家庭总数少了 1」时，要能对上是谁造成的
     (familySync.familyEmptied
-      ? `已变更为「${STATUS_LABELS[status]}」；该户（${familySync.familyNo || '家庭'}）已无在册成员，不再计入家庭总数`
-      : `已变更为「${STATUS_LABELS[status]}」`) + headMsg
+      ? `已变更为「${STATUS_LABELS[status]}」${dateSuffix}；该户（${familySync.familyNo || '家庭'}）已无在册成员，不再计入家庭总数`
+      : `已变更为「${STATUS_LABELS[status]}」${dateSuffix}`) + headMsg
   );
 });
 
@@ -627,9 +633,12 @@ const batchStatusSchema = z.object({
  */
 router.post('/batch-status', requirePermission('person:status'), async (req: Request, res: Response) => {
   const { personIds, status, statusDate, reason } = batchStatusSchema.parse(req.body);
-  const effectiveDate = statusDate === null
-    ? null
-    : statusDate || (isInactiveStatus(status) ? today() : null);
+  // 与单条状态变更同一规则：未选日期默认当天，变更记录里写明默认值
+  const effectiveDate = statusDate === null ? null : statusDate || today();
+  const dateNote = statusDate || !effectiveDate
+    ? ''
+    : `生效日期：${effectiveDate}（未选日期，默认当天）`;
+  const logReason = [reason, dateNote].filter(Boolean).join('；') || null;
 
   let changed = 0;
   let skipped = 0;
@@ -666,7 +675,7 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
       await conn.query(
         `INSERT INTO person_change_log (person_id, field_name, old_value, new_value, change_type, reason, operator_id)
          VALUES (?, 'status', ?, ?, 'STATUS_CHANGE', ?, ?)`,
-        [pid, current, status, reason || null, req.user!.id]
+        [pid, current, status, logReason, req.user!.id]
       );
       // 与单条状态变更共用同一个联动函数：批量接口曾因「只改单条」漏过口径，
       // 这里不允许再各写一份。
@@ -700,9 +709,10 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
 
   await writeAudit({ userId: req.user!.id, username: req.user!.username, action: 'person:batch-status', request: { count: personIds.length, status, statusDate: effectiveDate, reason }, result: 'SUCCESS', ip: req.ip });
   // 灭户数单独报出来：批量登记死亡后「家庭总数为什么少了 N 户」要能对上账
+  const dateSuffix = effectiveDate ? `（生效日期 ${effectiveDate}）` : '';
   const baseMsg = skipped
-    ? `已变更 ${changed} 人，${skipped} 人已是「${STATUS_LABELS[status]}」或不存在`
-    : `已变更 ${changed} 人为「${STATUS_LABELS[status]}」`;
+    ? `已变更 ${changed} 人，${skipped} 人已是「${STATUS_LABELS[status]}」或不存在${dateSuffix}`
+    : `已变更 ${changed} 人为「${STATUS_LABELS[status]}」${dateSuffix}`;
   // 灭户的不提示改选（户里已经没人了）；剩下的才是「还有人、没户主」
   const needHead = headVacated.filter((h) => h.remaining > 0);
   return ok(
