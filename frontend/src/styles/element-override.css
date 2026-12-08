@@ -224,3 +224,27 @@
   border-radius: var(--radius-sm);
   white-space: nowrap;
 }
+
+/*
+ * 表格字号全局统一（用户反馈：不同表格页面字体大小不同）。
+ * Element Plus 对 size="small" 的表格硬编码 12px（.el-table--small），
+ * 不走 --el-font-size-* 变量，导致工作台/数据质量等 small 表格比
+ * 其他页面的 15px 表格明显小一圈。统一成与默认表格一致的字号。
+ */
+.el-table.el-table--small {
+  font-size: var(--font-size-base);
+}
+.el-table.el-table--small th.el-table__cell {
+  font-size: var(--font-size-sm);
+}
+.el-table.el-table--small .el-button.is-link {
+  font-size: var(--font-size-sm);
+}
+
+/*
+ * 操作列防换行（用户反馈：详情/状态/标签/删除挤成两行）：
+ * 列宽已放到 280，再加 nowrap 兜底，任何主题/字号下都保持一行。
+ */
+.el-table .op-nowrap .cell {
+  white-space: nowrap;
+}

@@ -130,7 +130,7 @@
             - 「详细设置…」「管理全部标签…」打开原弹窗，能填生效日期/原因、能移除标签。
           此前把快捷项单开一列，与本列的状态/标签按钮重复，右侧白白多占 150px。
         -->
-        <el-table-column label="操作" width="240" fixed="right">
+        <el-table-column label="操作" width="280" fixed="right" class-name="op-nowrap">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(toPersonDetail(route, row.id))">详情</el-button>
             <el-dropdown v-if="auth.hasPermission('person:status')" trigger="click" popper-class="vp-row-dropdown" @command="onStatusCommand(row, $event)">
@@ -483,6 +483,7 @@ async function addTag() {
   ElMessage.success('标签已添加');
   const d = await personApi.detail(tagTarget.value.id);
   tagTarget.value = d.data;
+  load(); // 弹窗里加的标签也要同步回列表行，否则列表还显示旧标签
 }
 async function removeTag(linkId: number) {
   if (!tagTarget.value) return;
@@ -490,6 +491,7 @@ async function removeTag(linkId: number) {
   ElMessage.success('标签已移除');
   const d = await personApi.detail(tagTarget.value.id);
   tagTarget.value = d.data;
+  load(); // 弹窗里移除后列表仍显示旧标签（用户反馈：去除一个后仍然显示）
 }
 
 /** 删除单个人员（物理删除，不可恢复） */
@@ -648,16 +650,31 @@ async function quickStatus(row: any, status: string) {
 }
 
 /**
- * 行内快捷打标（只加不减）。
+ * 行内快捷打标 / 取消打标（下拉里点一下切换）。
  *
- * 走 POST /persons/:id/tags（body: { tagId }），而不是 personApi.update(id, { tagIds })：
- * PUT 的 tagIds 是「全量覆盖」，要加一枚就得先拼出这人的全部标签 id，而列表行的
- * tags 只含有效标签、两人同时编辑还会互相覆盖；单条接口自己会做重复与互斥组校验，
- * 并写标签变更日志。移除需要关联 id（linkId），列表接口不返回，所以移除仍走「标签」弹窗。
+ * 未打标的项 → POST /persons/:id/tags（body: { tagId }），而不是
+ * personApi.update(id, { tagIds })：PUT 的 tagIds 是「全量覆盖」，要加一枚就得
+ * 先拼出这人的全部标签 id，而列表行的 tags 只含有效标签、两人同时编辑还会
+ * 互相覆盖；单条接口自己会做重复与互斥组校验，并写标签变更日志。
+ * 已打标的项（带 ✓）→ 同一项再点一次即取消：走 POST /persons/batch-tags
+ * （action: 'REMOVE'），因为移除接口需要关联 id（linkId），而列表接口不返回。
  */
 async function quickTag(row: any, tag: any) {
   if (isTagged(row, tag.id)) {
-    ElMessage.info(`「${row.name}」已打上「${tag.name}」`);
+    try {
+      await ElMessageBox.confirm(
+        `将移除「${row.name}」的标签「${tag.name}」。`,
+        '移除标签确认',
+        { type: 'warning', confirmButtonText: '确认移除', cancelButtonText: '取消' }
+      );
+    } catch { return; }
+    try {
+      const res: any = await personApi.batchTags({ personIds: [row.id], tagIds: [tag.id], action: 'REMOVE' });
+      ElMessage.success(res?.message || `已移除「${row.name}」的「${tag.name}」`);
+      load();
+    } catch {
+      /* 业务错误由 request 拦截器提示 */
+    }
     return;
   }
   try {

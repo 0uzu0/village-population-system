@@ -61,13 +61,13 @@
           <el-alert
             type="info"
             :closable="false"
-            title="系统默认在每月最后一天 23:30 自动生成上月快照；也可以在下面手动生成或刷新任意月份，后写的覆盖先写的。"
+            title="快照固定针对已结束的上一个自然月（与自动快照同口径）：系统默认在每月最后一天 23:30 自动生成上月快照，下面按钮手动生成 / 刷新的也是上月，后写的覆盖先写的。"
             style="margin-bottom: 16px"
           />
 
           <div class="vp-search-bar">
-            <el-date-picker v-model="snapMonth" type="month" value-format="YYYY-MM" :clearable="false" placeholder="选择月份" style="width: 160px" />
-            <el-button type="primary" :loading="snapSaving" @click="saveSnapshot">生成 / 刷新快照</el-button>
+            <span class="snap-month">快照月份：<b>{{ snapMonth }}</b>（上月）</span>
+            <el-button type="primary" :loading="snapSaving" @click="saveSnapshot">生成 / 刷新上月快照</el-button>
             <span v-if="snapAt" class="snap-hint">快照时间：{{ snapAt }}</span>
             <span v-else class="snap-hint">该月尚无快照，以下为实时计算值</span>
           </div>
@@ -377,7 +377,12 @@ watch(activeTab, (tab) => {
 });
 
 // ---- 月度快照 ----
-/** 上一个月（YYYY-MM）。先归到 1 号再减月，避免月末日期在回退时溢出 */
+/**
+ * 上一个月（YYYY-MM）。先归到 1 号再减月，避免月末日期在回退时溢出。
+ * 快照只针对「已结束的完整月份」（月末存量口径），所以月份固定为上月、
+ * 不再提供选择——用户反馈：允许生成其他月份在逻辑上是错的（未结束的
+ * 月份是不完整数据，任意历史月份更不该被今天的数据覆盖）。
+ */
 function lastMonthStr(): string {
   const d = new Date();
   d.setDate(1);
@@ -415,11 +420,11 @@ async function loadMonthlyList() {
   }
 }
 
-/** 手动生成/刷新所选月份快照；自动快照默认每月最后一天 23:30 由后端执行 */
+/** 手动生成/刷新上月快照（月份固定为上月，不传让后端用同一口径）；自动快照默认每月最后一天 23:30 由后端执行 */
 async function saveSnapshot() {
   snapSaving.value = true;
   try {
-    await reportApi.monthlySnapshot({ month: snapMonth.value || undefined });
+    await reportApi.monthlySnapshot({});
     ElMessage.success('快照已生成');
     await Promise.all([loadMonth(), loadMonthlyList()]);
   } catch {
@@ -474,7 +479,7 @@ async function exportAudit() {
 async function loadDicts() {
   dictLoading.value = true;
   try {
-    const types = ['gender', 'person_status', 'relation', 'tag_object_type', 'import_status'];
+    const types = ['gender', 'person_status', 'relation', 'tag_object_type', 'import_status', 'disability_level', 'extreme_poverty_mode'];
     const results = await Promise.all(types.map((t) => auditApi.dicts(t)));
     dicts.value = results.flatMap((r: any) => r.data);
   } finally {
@@ -492,6 +497,8 @@ onMounted(() => {
 .page { display: flex; flex-direction: column; gap: 16px; }
 .pagination { display: flex; justify-content: flex-end; margin-top: 16px; }
 .snap-hint { color: var(--vp-text-3); font-size: var(--vp-font-12); margin-left: auto; }
+.snap-month { color: var(--vp-text-2); font-size: var(--vp-font-13); }
+.snap-month b { color: var(--vp-text-1); }
 .snap-sub { margin: 20px 0 12px; font-size: var(--vp-font-14); color: var(--vp-text-1); }
 .mcp-tip { margin-top: 6px; line-height: 1.7; }
 .mcp-status { margin: 16px 0 4px; }
