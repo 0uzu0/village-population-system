@@ -124,63 +124,42 @@
           <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
         </el-table-column>
         <!--
-          快捷列只放「不跳页、改完就回列表」的两个动作：状态、常用标签。
-          完整编辑仍走左边的「状态」「标签」两个入口——那里能填生效日期/原因、
-          能移除标签，快捷列不复制第二套表单。
+          操作列：详情 / 状态 / 标签 / 删除合并到一列。
+          状态与标签用下拉同时承载「行内快捷」和「完整弹窗」两套入口：
+            - 快捷项不跳页、改完留在列表；
+            - 「详细设置…」「管理全部标签…」打开原弹窗，能填生效日期/原因、能移除标签。
+          此前把快捷项单开一列，与本列的状态/标签按钮重复，右侧白白多占 150px。
         -->
-        <el-table-column label="快捷" width="150" fixed="right">
+        <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
-            <el-dropdown v-if="auth.hasPermission('person:status')" trigger="click" @command="quickStatus(row, String($event))">
+            <el-button link type="primary" size="small" @click="$router.push(toPersonDetail(route, row.id))">详情</el-button>
+            <el-dropdown v-if="auth.hasPermission('person:status')" trigger="click" @command="onStatusCommand(row, $event)">
               <el-button link type="primary" size="small">状态<el-icon><ArrowDown /></el-icon></el-button>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item
                     v-for="s in QUICK_STATUS_OPTIONS"
                     :key="s.value"
-                    :command="s.value"
+                    :command="`quick:${s.value}`"
                     :disabled="row.status === s.value"
                   >{{ s.label }}</el-dropdown-item>
+                  <el-dropdown-item command="detail" divided>详细设置…</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-popover
-              v-if="auth.hasPermission('tag:manage')"
-              trigger="click"
-              placement="left"
-              :width="280"
-              :visible="quickTagRowId === row.id"
-              @update:visible="onTagPopoverToggle(row, $event)"
-            >
-              <template #reference>
-                <el-button link type="primary" size="small">打标</el-button>
-              </template>
-              <div class="quick-tag">
-                <div class="quick-tag-title">常用标签（已打上的显示为绿色）</div>
-                <div v-if="personTags.length" class="quick-tag-list">
-                  <el-button
+            <el-dropdown v-if="auth.hasPermission('tag:manage')" trigger="click" @command="onTagCommand(row, $event)">
+              <el-button link type="primary" size="small">标签<el-icon><ArrowDown /></el-icon></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
                     v-for="t in personTags"
                     :key="t.id"
-                    size="small"
-                    :type="isTagged(row, t.id) ? 'success' : 'default'"
-                    :loading="tagSavingId === t.id"
-                    @click="quickTag(row, t)"
-                  >{{ isTagged(row, t.id) ? '✓ ' : '' }}{{ t.name }}</el-button>
-                </div>
-                <div v-else class="quick-tag-empty">暂无可用的个人标签</div>
-              </div>
-            </el-popover>
-          </template>
-        </el-table-column>
-
-        <!--
-          操作列只保留「查看类」动作：编辑已按需求收进人口详情页
-          （详情页顶部「编辑」按钮），列表里再放一个入口只会让两处表单分叉。
-        -->
-        <el-table-column label="操作" width="220" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="$router.push(toPersonDetail(route, row.id))">详情</el-button>
-            <el-button v-if="auth.hasPermission('person:status')" link type="primary" size="small" @click="openStatus(row)">状态</el-button>
-            <el-button v-if="auth.hasPermission('tag:manage')" link type="primary" size="small" @click="openTagManager(row)">标签</el-button>
+                    :command="`quick:${t.id}`"
+                  >{{ isTagged(row, t.id) ? '✓ ' : '' }}{{ t.name }}</el-dropdown-item>
+                  <el-dropdown-item command="manage" divided>管理全部标签…</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <el-button
               v-if="auth.hasPermission('person:delete')"
               link type="danger" size="small" @click="removePerson(row)"
@@ -615,19 +594,28 @@ async function confirmBatchDelete(ids: number[]): Promise<boolean> {
   } catch { return false; }
 }
 
-/* ---------------- 行内快捷操作 ---------------- */
-
-const tagSavingId = ref<number | null>(null);
-// 弹层显隐自己管：打标成功后要刷新列表，行对象会被替换，留着旧弹层会显示过期的勾选态
-const quickTagRowId = ref<number | null>(null);
-
-function onTagPopoverToggle(row: any, visible: boolean) {
-  quickTagRowId.value = visible ? row.id : null;
-}
+/* ---------------- 行内快捷操作（已并入「操作」列的下拉菜单） ---------------- */
 
 /** 已打上的标签：列表行的 tags 里 id 就是标签定义 id（不是关联 id，关联 id 只在详情里返回） */
 function isTagged(row: any, tagId: number): boolean {
   return (row?.tags || []).some((t: any) => t.id === tagId);
+}
+
+/** 状态下拉：quick:xxx 走行内快捷，detail 打开完整弹窗（可填生效日期/原因） */
+function onStatusCommand(row: any, command: string | number): void {
+  const cmd = String(command);
+  if (cmd === 'detail') { openStatus(row); return; }
+  if (cmd.startsWith('quick:')) void quickStatus(row, cmd.slice(6));
+}
+
+/** 标签下拉：quick:<tagId> 快捷加标，manage 打开完整弹窗（可移除标签） */
+function onTagCommand(row: any, command: string | number): void {
+  const cmd = String(command);
+  if (cmd === 'manage') { void openTagManager(row); return; }
+  if (cmd.startsWith('quick:')) {
+    const tag = personTags.value.find((t: any) => t.id === Number(cmd.slice(6)));
+    if (tag) void quickTag(row, tag);
+  }
 }
 
 /**
@@ -672,16 +660,12 @@ async function quickTag(row: any, tag: any) {
     ElMessage.info(`「${row.name}」已打上「${tag.name}」`);
     return;
   }
-  tagSavingId.value = tag.id;
   try {
     const res: any = await personApi.addTag(row.id, { tagId: tag.id });
     ElMessage.success(res?.message || `已为「${row.name}」打上「${tag.name}」`);
-    quickTagRowId.value = null;
     load();
   } catch {
     /* 重复/互斥等业务错误由 request 拦截器提示 */
-  } finally {
-    tagSavingId.value = null;
   }
 }
 
@@ -767,26 +751,5 @@ onMounted(async () => {
 }
 .tag-list {
   padding: 4px 0;
-}
-.quick-tag {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.quick-tag-title {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
-}
-/* 标签可能很多，限高滚动，避免弹层长过屏幕 */
-.quick-tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-height: 240px;
-  overflow-y: auto;
-}
-.quick-tag-empty {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
 }
 </style>

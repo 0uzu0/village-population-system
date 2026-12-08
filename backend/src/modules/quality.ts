@@ -167,7 +167,9 @@ router.get('/summary', requirePermission('quality:view'), async (_req: Request, 
 // ---------------------------------------------------------------------------
 
 const listSchema = z.object({
-  issue: z.enum(ISSUE_KEYS),
+  // 可选：不传 issue 时列出全部在册人员，与前端「未选择类别，显示全部在册人员」一致。
+  // 之前这里是必填，导致质量看板首次进入（activeIssue 为空 → 前端不传 issue）直接报 Required。
+  issue: z.enum(ISSUE_KEYS).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(20),
   keyword: z.string().max(64).optional(),
@@ -176,7 +178,9 @@ const listSchema = z.object({
 router.get('/list', requirePermission('quality:view'), async (req: Request, res: Response) => {
   const q = listSchema.parse(req.query);
 
-  const where: string[] = [activeSql('p'), issueCondition(q.issue)];
+  // issue 可选：未选类别时只看在册，不叠加任何问题条件
+  const where: string[] = [activeSql('p')];
+  if (q.issue) where.push(issueCondition(q.issue));
   const params: any[] = [];
 
   const kw = (q.keyword || '').trim();
