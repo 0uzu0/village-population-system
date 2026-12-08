@@ -30,6 +30,16 @@ request.interceptors.response.use(
     const status = error.response?.status;
     const message = error.response?.data?.message || error.message || '网络错误';
     if (status === 401) {
+      // 登录接口返回的 401 是「账号或密码错误」，不是会话过期：
+      // 不能清 token、更不能整页跳 /login——登录页 catch 后依赖拦截器提示错误
+      // （见 views/login/index.vue 的 catch 注释），整页刷新会把错误提示冲掉，
+      // 还会把用户输入的密码丢掉。这里按普通错误处理（提示 + reject）即可。
+      const url: string = error.config?.url || '';
+      if (url.includes('/auth/login')) {
+        ElMessage.error(message || '账号或密码错误');
+        return Promise.reject(error);
+      }
+      // 其余接口的 401 才是真正的会话过期/未登录：清掉本地凭证并回登录页
       localStorage.removeItem('vp_token');
       localStorage.removeItem('vp_user');
       window.location.href = '/login';

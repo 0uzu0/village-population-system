@@ -15,14 +15,16 @@ import { today } from '../utils/date';
 import { isActiveStatus, STATUS_LABELS } from '../utils/personStatus';
 import { normalizeRelation } from '../utils/relation';
 import { reconcileFamily } from '../services/familyReconcile';
+import { tsRandPart } from '../utils/id';
 import { z } from 'zod';
 
 const router = Router();
 router.use(authMiddleware);
 
+/** 家庭编号：时间戳 + 3 位随机段；随机段叠加进程内单调计数器（见 utils/id.ts），
+ *  消除同毫秒撞号窗口（family_no 有唯一索引 uk_family_no，撞号即插入失败） */
 function genFamilyNo(): string {
-  const ts = Date.now().toString(36).toUpperCase();
-  return `F${ts}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+  return `F${tsRandPart(3)}`;
 }
 
 const listSchema = z.object({
@@ -120,8 +122,14 @@ function pickHead(list: any[]): any {
  * 只读、可重复执行：这类「历史数据错位」不是修一次就完的，每次大批量导入或
  * 并户之后都值得再跑一遍，所以做成接口而不是一次性 SQL。
  */
+const reconcileSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(20),
+});
 router.get('/reconcile', requirePermission('family:view'), async (req: Request, res: Response) => {
-  const limit = Number(req.query.limit ?? 20);
+  // 入口即校验（审计 P2）：此前 limit 原样透传给 service，service 内部（familyReconcile.ts）
+  // 才钳到 1~200，非法值（负数/小数/超界）被静默钳制而非报错。
+  // 现在与项目其他列表路由一致，入口用 zod 校验，非法直接 400。
+  const { limit } = reconcileSchema.parse(req.query);
   return ok(res, await reconcileFamily(limit));
 });
 

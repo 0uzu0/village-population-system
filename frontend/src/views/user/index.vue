@@ -58,7 +58,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { userApi } from '@/api';
 import { useAuthStore } from '@/stores/auth';
 
@@ -101,6 +101,18 @@ async function saveUser() {
   } finally { saving.value = false; }
 }
 async function toggleUser(row: any) {
+  try {
+    // 停用即让对方登录被拒，启用是恢复访问——都是影响账号可用性的敏感操作，先确认再执行
+    await ElMessageBox.confirm(
+      `确定要${row.status ? '停用' : '启用'}账号「${row.real_name || row.username}」吗？${
+        row.status ? '停用后该账号将无法登录系统。' : '启用后该账号可重新登录系统。'
+      }`,
+      row.status ? '停用账号确认' : '启用账号确认',
+      { type: 'warning', confirmButtonText: row.status ? '停用' : '启用', cancelButtonText: '取消' }
+    );
+  } catch {
+    return; // 用户取消
+  }
   await userApi.toggle(row.id);
   ElMessage.success(row.status ? '已停用' : '已启用');
   loadUsers();

@@ -6,10 +6,26 @@ interface AuthState {
   user: UserInfo | null;
 }
 
+/**
+ * 读取本地缓存的用户信息。
+ * localStorage 里的 vp_user 可能被手工改坏（非法 JSON），直接 JSON.parse
+ * 会抛异常导致整个应用启动即白屏。解析失败时按「未登录」处理并清掉坏数据。
+ */
+function readStoredUser(): UserInfo | null {
+  const raw = localStorage.getItem('vp_user');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as UserInfo;
+  } catch {
+    localStorage.removeItem('vp_user');
+    return null;
+  }
+}
+
 export const useAuthStore = defineStore('auth', {
   state: (): AuthState => ({
     token: localStorage.getItem('vp_token') || '',
-    user: JSON.parse(localStorage.getItem('vp_user') || 'null'),
+    user: readStoredUser(),
   }),
   getters: {
     isLoggedIn: (state) => !!state.token,

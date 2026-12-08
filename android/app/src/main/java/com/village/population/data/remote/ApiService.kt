@@ -7,9 +7,11 @@ import com.village.population.data.remote.dto.ChangePasswordRequest
 import com.village.population.data.remote.dto.ChangePasswordResponse
 import com.village.population.data.remote.dto.DashboardDto
 import com.village.population.data.remote.dto.FamilyDetailDto
+import com.village.population.data.remote.dto.FamilyListItemDto
 import com.village.population.data.remote.dto.FileDto
 import com.village.population.data.remote.dto.LoginRequest
 import com.village.population.data.remote.dto.LoginResponse
+import com.village.population.data.remote.dto.OfflineBundleDto
 import com.village.population.data.remote.dto.PageData
 import com.village.population.data.remote.dto.PendingDto
 import com.village.population.data.remote.dto.PendingSummaryDto
@@ -84,6 +86,15 @@ interface ApiService {
         @Query("sortOrder") sortOrder: String? = null,
     ): ApiEnvelope<PageData<PersonDto>>
 
+    /**
+     * 离线整村包：一次请求拿全量人员（含标签），供「我的 → 离线整村包」落盘。
+     *
+     * 为什么不是 page/pageSize：见 [com.village.population.data.remote.dto.OfflineBundleDto]。
+     * `activeOnly` 传 "false"（后端也默认 false）——走访时要能查到已经去世/迁出的人。
+     */
+    @GET("api/persons/offline-bundle")
+    suspend fun offlineBundle(@Query("activeOnly") activeOnly: String = "false"): ApiEnvelope<OfflineBundleDto>
+
     @GET("api/persons/{id}")
     suspend fun person(@Path("id") id: Int): ApiEnvelope<PersonDto>
 
@@ -94,6 +105,20 @@ interface ApiService {
      */
     @GET("api/families/{id}")
     suspend fun family(@Path("id") id: Int): ApiEnvelope<FamilyDetailDto>
+
+    /**
+     * 家庭列表。
+     * keyword 后端模糊匹配 family_no 或户主姓名（family.ts 的 zod query）；
+     * gridId 按网格过滤。家庭列表没做本地缓存兜底：户数远少于人数，
+     * 断网时直接报错比给一份陈旧名单更诚实（人员列表为什么能兜底见 PersonRepository）。
+     */
+    @GET("api/families")
+    suspend fun families(
+        @Query("page") page: Int,
+        @Query("pageSize") pageSize: Int,
+        @Query("keyword") keyword: String? = null,
+        @Query("gridId") gridId: Int? = null,
+    ): ApiEnvelope<PageData<FamilyListItemDto>>
 
     /**
      * 新增人员。

@@ -84,6 +84,63 @@ router.get('/', requirePermission('person:view'), async (req: Request, res: Resp
   return okPage(res, result);
 });
 
+/**
+ * 离线整村包（安卓端）：一次拉全量人员（含标签），供 App 落盘缓存、
+ * 断网时离线查询。复用列表的读侧查询（buildPersonListQuery）保证筛选口径一致：
+ * 支持 villages 多选、status、keyword 等；默认 activeOnly=false——下村走访
+ * 时死者/迁出者也可能被问起，整村包应包含全部档案而不是只发在册。
+ *
+ * 为什么要专门端点而不是让 App 翻页调 /persons：翻页取全量在数据增长后
+ * 要来回几十次请求，且中间数据变更会导致页间口径漂移；单请求快照一致，
+ * App 缓存也只缓存一个文件。
+ *
+ * 安全上限：BUNDLE_LIMIT 硬顶 5000 人（真实村居远达不到），防止误用把
+ * 全表拖到移动端。响应带 generatedAt，App 据此展示「离线数据截至」。
+ */
+const BUNDLE_LIMIT = 5000;
+router.get('/offline-bundle', requirePermission('person:view'), async (req: Request, res: Response) => {
+  // 复用列表 schema 校验筛选参数；page/pageSize 在这里无意义（下方 SQL 自己 LIMIT），
+  // 不传即走默认值，buildPersonListQuery 也不消费它们。
+  //
+  // activeOnly 必须显式兜成 'false'：listQuerySchema 的默认值是 'true'（列表页在册口径），
+  // 直接透传会让整村包悄悄丢掉死亡/迁出档案——而走访时最常被问起的恰恰是「那谁谁还在不在了」。
+  // App 仍可用 ?activeOnly=true 主动要「只在册」的包。
+  const q = listQuerySchema.parse({ ...req.query, activeOnly: req.query.activeOnly ?? 'false' });
+  const { whereSql, params } = buildPersonListQuery(q);
+
+  const rows = await query<any>(
+    `SELECT p.*, g.name AS grid_name, f.family_no AS family_name
+     FROM person p
+     LEFT JOIN grid g ON g.id = p.grid_id
+     LEFT JOIN family f ON f.id = p.family_id
+     WHERE ${whereSql}
+     ORDER BY p.id ASC
+     LIMIT ${BUNDLE_LIMIT}`,
+    params
+  );
+
+  // 批量取标签（与列表同口径：只挂 ACTIVE 标签），避免 N+1
+  const personIds = rows.map((r: any) => r.id);
+  const tagMap: Map<number, any[]> = new Map();
+  if (personIds.length) {
+    const tags = await query<any>(
+      `SELECT pt.person_id, td.id, td.name, td.code, td.color
+       FROM person_tag pt
+       JOIN tag_definition td ON td.id = pt.tag_id
+       WHERE pt.person_id IN (${personIds.map(() => '?').join(',')}) AND pt.status = 'ACTIVE'
+       ORDER BY td.category_id, td.id`,
+      personIds
+    );
+    for (const t of tags) {
+      if (!tagMap.has(t.person_id)) tagMap.set(t.person_id, []);
+      tagMap.get(t.person_id)!.push({ id: t.id, name: t.name, code: t.code, color: t.color });
+    }
+  }
+
+  const persons = rows.map((r: any) => toPersonVO({ ...r, tags: tagMap.get(r.id) || [] }));
+  return ok(res, { total: persons.length, generatedAt: new Date().toISOString(), persons });
+});
+
 /** 详情（含标签、标签历史、变更历史） */
 router.get('/:id', requirePermission('person:view'), async (req: Request, res: Response) => {
   const id = Number(req.params.id);

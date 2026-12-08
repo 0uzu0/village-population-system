@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.village.population.BuildConfig
+import com.village.population.data.local.SettingsStore
 import com.village.population.data.remote.AppJson
 import com.village.population.data.remote.dto.GitHubReleaseDto
 import com.village.population.util.compareVersions
@@ -22,17 +23,34 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/**
- * APK 下载走 gh-proxy 加速（国内直连 GitHub release 资产基本超时）。
+/*
+ * APK 更新代理（v2.8.0 重构）：默认直连 GitHub，用户可在设置里填代理。
  *
- * gh-proxy 的用法是「代理前缀 + 完整 GitHub URL」，用户指定的通道是
- * `https://v4.gh-proxy.org/https://github.com/0uzu0/village-population-system/releases/latest`。
- * releases/latest 本身是个 HTML 页面，直接拿它当 APK 下载必然失败；
- * 所以前缀套在 release 资产的真实地址（browser_download_url）上，
- * 落到同一条加速通道：
- * `https://v4.gh-proxy.org/https://github.com/.../releases/download/vX.Y.Z/village-app-X.Y.Z.apk`
+ * 为什么改：旧版把第三方镜像 `https://v4.gh-proxy.org/` 硬编码进下载逻辑，
+ * 默认替用户选了一个不可信的中转方——镜像一旦失效或被劫持，下载到的
+ * APK 就可能被替换。第三方镜像默认不可信，所以改为「直连为主、代理可选」：
+ * 默认空 = 直连 GitHub release；国内网络不佳的用户在设置里自行填写
+ * gh-proxy 等镜像地址后，才会在下载时拼上前缀。
+ *
+ * gh-proxy 的用法是「代理前缀 + 完整 GitHub URL」，即
+ * `https://v4.gh-proxy.org/https://github.com/.../releases/download/vX.Y.Z/village-app-X.Y.Z.apk`。
+ * 前缀只套在 release 资产的真实地址（browser_download_url）上——
+ * releases/latest 本身是 HTML 页面，拿它当 APK 下载必然失败。
+ *
+ * 注意：查询最新版本的 GitHub API（api.github.com）**不走代理**，保持直连。
+ * 理由：查询是元数据、体积小、不执行安装，走镜像反而多一跳不可信环节；
+ * 且元数据被篡改的风险远低于直接下载的二进制安装包。
  */
-private const val DOWNLOAD_PROXY_PREFIX = "https://v4.gh-proxy.org/"
+
+/**
+ * 把用户填写的代理地址归一成「以单个 / 结尾」的前缀；null / 空白返回 null（直连）。
+ * 末尾多余斜杠归一成一个，避免拼出 `proxy//https://...` 这种畸形 URL。
+ */
+private fun normalizeProxyPrefix(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return trimmed.trimEnd('/') + "/"
+}
 
 /**
  * 检查更新 + 下载安装 APK。
@@ -43,7 +61,11 @@ private const val DOWNLOAD_PROXY_PREFIX = "https://v4.gh-proxy.org/"
  * api.github.com。所以这里单独建一套 OkHttp/Retrofit，baseUrl 固定
  * `https://api.github.com/`。
  */
-class UpdateRepository(private val context: Context) {
+class UpdateRepository(
+    private val context: Context,
+    // 代理地址从设置实时读而不是构造时固化：用户改完设置立即生效，无需重启
+    private val settings: SettingsStore,
+) {
 
     data class UpdateInfo(
         /** 去 v 前缀后的最新版本号，如 "1.0.4" */
@@ -94,7 +116,9 @@ class UpdateRepository(private val context: Context) {
         if (latest.isBlank() || compareVersions(latest, current) <= 0) return null
         return UpdateInfo(
             version = latest,
-            apkUrl = DOWNLOAD_PROXY_PREFIX + apk.browser_download_url,
+            // 存原始 GitHub 地址，代理前缀推迟到 downloadApk 时再拼：
+            // 用户中途改代理设置无需重新检查更新即可生效
+            apkUrl = apk.browser_download_url,
             fileName = apk.name,
             sizeBytes = apk.size,
         )
@@ -115,7 +139,10 @@ class UpdateRepository(private val context: Context) {
         val target = File(dir, "village-app.apk")
         val tmp = File(dir, "village-app.apk.part")
 
-        val request = Request.Builder().url(url).build()
+        // 设置里填了代理才拼前缀（download 时实时读，改设置立即生效）；空 = 直连 GitHub
+        val effectiveUrl = normalizeProxyPrefix(settings.currentUpdateProxyUrl())
+            ?.let { prefix -> prefix + url } ?: url
+        val request = Request.Builder().url(effectiveUrl).build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("下载失败（HTTP ${response.code}）")
             val body = response.body ?: throw IOException("下载失败：响应为空")

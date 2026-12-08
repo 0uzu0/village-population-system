@@ -240,7 +240,7 @@
     <template #footer>
       <div class="dialog-footer">
         <el-checkbox v-if="!isEdit" v-model="continuous" class="continuous">
-          连续录入（保存后保留弹窗，只清空姓名与身份证号）
+          连续录入（保存后保留弹窗，重置为空白档案）
         </el-checkbox>
         <div class="footer-actions">
           <el-button @click="emit('update:modelValue', false)">取消</el-button>
@@ -276,7 +276,7 @@ const emit = defineEmits<{
 const isEdit = computed(() => !!props.personId);
 
 const saving = ref(false);
-/** 连续录入：村里常一口气录十几个人，保存后不关窗、只清掉换人的字段，省掉反复点新增 */
+/** 连续录入：村里常一口气录十几个人，保存后不关窗、重置为空白档案，省掉反复点新增 */
 const continuous = ref(true);
 const nameInputRef = ref<any>(null);
 const idCardInputRef = ref<any>(null);
@@ -554,16 +554,17 @@ async function confirmNoDuplicate(): Promise<boolean> {
   }
 }
 
-/** 连续录入时只清「换人必变」的字段，网格/村庄/家庭保留——同一批人往往同村同网格 */
+/**
+ * 连续录入时重置为「空白档案」。
+ *
+ * 之前只清姓名/身份证号等 8 个字段，标签、银行账户、补贴金额、家庭情况、
+ * 健康评估与残疾档案会被下一位静默继承——连续录入的是不同的人，
+ * 带着上一位的档案继续录极易造出脏数据。现在整个 form 直接恢复到
+ * emptyForm() 初始值；连续录入只在新增模式下出现，rowVersion 恢复为
+ * undefined 与打开新增时一致，编辑模式（detail 回填）不受影响。
+ */
 function resetForNext(): void {
-  form.name = '';
-  form.idCard = '';
-  form.formerName = '';
-  form.phone = '';
-  form.phoneBackup = '';
-  form.birthDate = '';
-  form.gender = '';
-  form.remark = '';
+  Object.assign(form, emptyForm());
   formTab.value = 'basic';
   nextTick(() => nameInputRef.value?.focus?.());
 }

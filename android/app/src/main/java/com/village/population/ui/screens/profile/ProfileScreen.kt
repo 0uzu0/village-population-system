@@ -82,8 +82,12 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
     var showPasswordDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showServerDialog by remember { mutableStateOf(false) }
+    // APK 更新代理（v2.8.0 新增）：默认空 = 直连 GitHub release，填了才在下载时拼镜像前缀
+    var showProxyDialog by remember { mutableStateOf(false) }
+    var proxyUrl by remember { mutableStateOf("") }
+    var proxyMessage by remember { mutableStateOf<String?>(null) }
     var showQueueDialog by remember { mutableStateOf(false) }
-    // 离线名单（P0-1）：进村前点一次，之后断网也能按姓名/身份证搜人
+    // 离线整村包：进村前点一次，之后断网也能按姓名/身份证搜人、看完整档案
     var showIndexDialog by remember { mutableStateOf(false) }
     var indexCount by remember { mutableStateOf(container.personRepository.indexCount) }
     var indexSavedAt by remember { mutableStateOf(container.personRepository.indexSavedAt) }
@@ -97,15 +101,17 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
     suspend fun refreshLocal() {
         ops = container.queue.all()
         lastSyncAt = runCatching { container.settings.lastSyncAtFlow.first() }.getOrDefault(0L)
+        // 代理地址每次打开弹窗时重新读：多个入口可能改它，展示的必须是持久化的当前值
+        proxyUrl = runCatching { container.settings.currentUpdateProxyUrl() }.getOrDefault("")
         // 这两个读的是几百字节的 meta 文件（见 PersonIndex 的说明），不会去解析 5MB 主文件
         indexCount = container.personRepository.indexCount
         indexSavedAt = container.personRepository.indexSavedAt
     }
 
     /**
-     * 下载全量名单。
+     * 下载离线整村包。
      *
-     * 只在这一个入口手点：7600 人要走 39 个来回、几 MB 流量，不该在用户不知情时发起。
+     * 只在这一个入口手点：几 MB 流量不该在用户不知情时发起（后端一个请求打包下发）。
      * 下载完把人数与时间写回界面，用户能看到「到底存了多少人」——
      * 只报一句「成功」的话，断网后搜不到人时没法判断是没下载完还是搜错了。
      */
@@ -119,14 +125,14 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
                     indexCount = count
                     indexSavedAt = container.personRepository.indexSavedAt
                     showIndexDialog = false
-                    message = "离线名单已更新：$count 人，断网也能查了"
+                    message = "离线整村包已更新：$count 人，断网也能查了"
                 }
-                .onFailure { message = "离线名单下载失败：${it.toUserMessage()}" }
+                .onFailure { message = "离线整村包下载失败：${it.toUserMessage()}" }
             indexSyncing = false
         }
     }
 
-    LaunchedEffect(pendingOps, message, showQueueDialog) { refreshLocal() }
+    LaunchedEffect(pendingOps, message, showQueueDialog, showProxyDialog) { refreshLocal() }
 
     // 标题栏（设计稿 .topbar「我的」）：这一屏此前整页直接铺内容，
     // 滚到底部时看不出在哪一页——四个底栏 Tab 里只有它有标题
@@ -229,6 +235,17 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
 
                     SettingDivider()
 
+                    // APK 更新代理（v2.8.0 新增）：挨着「检查更新」放，语义同属「升级安装包」；
+                    // 旧版把 gh-proxy 镜像硬编码进下载逻辑，默认替用户选了不可信的中转方，
+                    // 现在改为用户可配：留空直连 GitHub，填了才走镜像
+                    SettingRow(
+                        icon = Icons.Filled.Public,
+                        title = "APK 更新代理",
+                        subtitle = proxyUrl.ifBlank { "直连 GitHub" },
+                    ) { showProxyDialog = true }
+
+                    SettingDivider()
+
                     // 崩溃诊断：真机闪退时用户拿不到任何栈信息，这一行让「崩溃原因」
                     // 可以被复制出来发给技术员，不必再靠猜或让用户装 adb
                     SettingRow(
@@ -260,11 +277,11 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
 
                     SettingRow(
                         icon = Icons.Filled.CloudDownload,
-                        title = "离线名单",
+                        title = "离线整村包",
                         subtitle = if (indexCount > 0) {
                             "已缓存 $indexCount 人 · ${DateText.describeAge(indexSavedAt)}"
                         } else {
-                            "未缓存：断网时只能看打开过的档案"
+                            "未下载：断网时只能看打开过的档案"
                         },
                         trailing = if (indexCount > 0) "$indexCount" else null,
                     ) { showIndexDialog = true }
@@ -416,26 +433,73 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
         )
     }
 
+    if (showProxyDialog) {
+        AlertDialog(
+            onDismissRequest = { showProxyDialog = false },
+            title = { Text("APK 更新代理") },
+            text = {
+                Column {
+                    FormField(
+                        label = "代理地址",
+                        value = proxyUrl,
+                        onValueChange = { proxyUrl = it; proxyMessage = null },
+                        placeholder = "留空直连 GitHub，可填 gh-proxy 等镜像地址",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "留空则直连 GitHub。国内网络下载 APK 慢时可填镜像地址（如 https://v4.gh-proxy.org），" +
+                            "只对 APK 下载生效。第三方镜像不可信，请只填自己确认过、来源可信的地址。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppTheme.tokens.ink3,
+                    )
+                    proxyMessage?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = AppTheme.tokens.green)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        // 与服务器地址保存同理：DataStore 写入可能抛 IOException，
+                        // rememberCoroutineScope 的异常没人接，必须 runCatching 兜住
+                        val r = runCatching { container.settings.saveUpdateProxyUrl(proxyUrl) }
+                        proxyMessage = r.fold(
+                            onSuccess = {
+                                proxyUrl = proxyUrl.trim()
+                                if (proxyUrl.isBlank()) "已保存：直连 GitHub" else "已保存：$proxyUrl"
+                            },
+                            onFailure = { it.toUserMessage() },
+                        )
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showProxyDialog = false; proxyMessage = null }) { Text("关闭") }
+            },
+        )
+    }
+
     if (showIndexDialog) {
         AlertDialog(
             onDismissRequest = { if (!indexSyncing) showIndexDialog = false },
-            title = { Text("离线名单") },
+            title = { Text("离线整村包") },
             text = {
                 Column {
                     Text(
                         if (indexCount > 0) {
                             "已缓存 $indexCount 人\n上次下载：${DateText.formatDateTime(indexSavedAt)}"
                         } else {
-                            "还没有下载过名单。下载后即使村里没有信号，也能按姓名、身份证号、手机号搜人，" +
-                                "打开任何人都是完整档案。"
+                            "还没有下载过整村包。下载后即使村里没有信号，也能按姓名、身份证号、手机号搜人，" +
+                                "打开任何人都是完整档案（含标签）。"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppTheme.tokens.ink2,
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "全量名单约 7600 人，要走 39 个来回、几 MB 流量，建议在村委会 WiFi 下下载。" +
-                            "之后每天会自动续一次。",
+                        "全量约 7600 人，一个请求打包下发（几 MB 流量），建议在村委会 WiFi 下下载。" +
+                            "下载成功后每天会自动续一次；中途失败不会覆盖旧包。",
                         style = MaterialTheme.typography.bodySmall,
                         color = AppTheme.tokens.ink3,
                     )

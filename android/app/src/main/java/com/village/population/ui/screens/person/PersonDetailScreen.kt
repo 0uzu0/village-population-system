@@ -64,6 +64,7 @@ import coil.request.ImageRequest
 import com.village.population.data.remote.dto.FamilyDetailDto
 import com.village.population.data.remote.dto.FamilyMemberDto
 import com.village.population.data.remote.dto.FileDto
+import com.village.population.data.remote.dto.PersonChangeDto
 import com.village.population.data.remote.dto.PersonDto
 import com.village.population.data.repository.FamilyRepository
 import com.village.population.data.repository.FileRepository
@@ -85,6 +86,7 @@ import com.village.population.ui.components.clickableNoRipple
 import com.village.population.ui.components.parseHexColor
 import com.village.population.ui.theme.AppTheme
 import com.village.population.ui.theme.AppShapes
+import com.village.population.ui.theme.AppTokens
 import com.village.population.util.DateText
 import com.village.population.util.PersonText
 import com.village.population.util.dial
@@ -448,6 +450,133 @@ fun PersonDetailScreen(
                     }
                 }
 
+                // 走访记录：把「现场照片」和「档案变更」按天合并成一条时间线。
+                //
+                // 为什么要有这一块——走访留痕的闭环在展示端还差最后一环：
+                // 拍照功能让照片挂上了人（captured_at 是现场按下快门的时间），
+                // 档案变更日志（person_change_log）记下了每次改动的缘由，
+                // 但以前两处信息各散各的，回访时想知道「上次走访是什么时候、
+                // 之后改过什么」要翻两个地方。现在按天倒序合并：
+                // 哪天去了、拍了多少张、改了什么、为什么改，一屏看完。
+                //
+                // 口径说明：照片接口只取第一页 100 条（按拍摄时间倒序），
+                // 变更日志后端本身只留最近 50 条——都按「最近」口径展示。
+                SectionCard(title = "走访记录") {
+                    if (state.photos.isEmpty() && person.changes.isEmpty()) {
+                        Text(
+                            "还没有走访记录 · 现场拍照或档案变更后会出现在这里",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.ink3,
+                        )
+                    } else {
+                        val walkDays = remember(person, state.photos) {
+                            buildWalkTimeline(state.photos, person.changes)
+                        }
+                        walkDays.forEachIndexed { index, day ->
+                            if (index > 0) {
+                                Spacer(Modifier.height(10.dp))
+                                AppDivider()
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            // 日期头：2026-10-16 → 10月16日（去前导零，行文习惯）
+                            Text(
+                                walkDayLabel(day.dateKey),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.ink,
+                            )
+                            day.entries.forEach { entry ->
+                                when (entry) {
+                                    is WalkEntry.Photos -> {
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "现场走访拍照 ${entry.photos.size} 张",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.ink2,
+                                            )
+                                            entry.timeLabel?.let {
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    it,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.ink3,
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        // 同一天 N 张缩略图横排；点开复用现有大图查看
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            items(entry.photos, key = { it.id }) { photo ->
+                                                PhotoThumb(photo) { vm.view(photo) }
+                                            }
+                                        }
+                                    }
+
+                                    is WalkEntry.Change -> {
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TagPill(
+                                                changeTypeLabel(entry.change.changeType),
+                                                changeTypeColor(entry.change.changeType, tokens),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                entry.change.createdAt ?: "",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.ink3,
+                                            )
+                                        }
+                                        if (!entry.change.fieldName.isNullOrBlank()) {
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                listOf(
+                                                    entry.change.fieldName,
+                                                    listOfNotNull(
+                                                        entry.change.oldValue?.takeIf { it.isNotBlank() },
+                                                        entry.change.newValue?.takeIf { it.isNotBlank() },
+                                                    ).joinToString(" → ").takeIf { it.isNotBlank() },
+                                                ).joinToString("：").takeIf { it.isNotBlank() } ?: entry.change.fieldName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.ink2,
+                                            )
+                                        }
+                                        if (!entry.change.reason.isNullOrBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                "缘由：${entry.change.reason}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.ink3,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 照片只拉了第一页 100 条（见 loadPhotos），到量了要说明口径
+                        if (state.photos.size >= 100) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "仅显示最近 100 条",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.ink3,
+                            )
+                        }
+                        // 变更日志后端只保留最近 50 条（person_change_log 截断），一并说明口径
+                        if (person.changes.size >= 50) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "档案变更后端仅保留最近 50 条",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.ink3,
+                            )
+                        }
+                    }
+                }
+
                 SectionCard(title = "基本信息") {
                     InfoRows(
                         InfoEntry("身份证号", person.idCard),
@@ -747,6 +876,114 @@ private fun photoTimeLabel(photo: FileDto): String? =
         !photo.createdAt.isNullOrBlank() -> "上传 ${photo.createdAt}"
         else -> null
     }
+
+/**
+ * 走访时间线的两类条目：同一天的一批照片（N 张横排），或一条档案变更。
+ *
+ * sortKey 放在接口上而不是各子类里：合并排序时（sortedByDescending）
+ * 需要对混合列表按同一字段比较，Kotlin 的类型推断不会跨子类找同名属性。
+ * sortKey 是后端格式化好的北京时间文本，**不做任何客户端换算**——
+ * 降序排序直接比字符串即可（同格式文本的字典序就是时间序），
+ * 这条纪律与 photoTimeLabel 的注释一致：换算放两处必错一处。
+ */
+private sealed interface WalkEntry {
+    val sortKey: String
+
+    /** 同一天的一批照片，横排缩略图 */
+    data class Photos(
+        val timeLabel: String?,
+        override val sortKey: String,
+        val photos: List<FileDto>,
+    ) : WalkEntry
+
+    /** 一条档案变更（person_change_log 最近 50 条之一） */
+    data class Change(val change: PersonChangeDto, override val sortKey: String) : WalkEntry
+}
+
+/** 一天的走访痕迹（日期 key：yyyy-MM-dd） */
+private data class WalkDay(val dateKey: String, val entries: List<WalkEntry>)
+
+/**
+ * 照片 + 档案变更按天合并，天与天、天与条目均按时间倒序。
+ *
+ * - 照片的分组时间取「拍摄优先、上传兜底」（离线补传的照片两者可能差好几天，
+ *   与 photoTimeLabel 的口径一致）；列表本身已是拍摄时间倒序
+ *   （file.ts：COALESCE(captured_at, created_at) DESC），按出现顺序分桶即可。
+ * - 没有任何时间可依的照片/变更直接跳过：宁少一条也不放一条没日没期的悬空记录。
+ */
+private fun buildWalkTimeline(photos: List<FileDto>, changes: List<PersonChangeDto>): List<WalkDay> {
+    val photoBuckets = LinkedHashMap<String, MutableList<Pair<String, FileDto>>>()
+    photos.forEach { photo ->
+        val raw = photo.capturedAt?.takeIf { it.isNotBlank() }
+            ?: photo.createdAt?.takeIf { it.isNotBlank() }
+            ?: return@forEach
+        photoBuckets.getOrPut(raw.take(10)) { mutableListOf() }.add(raw to photo)
+    }
+    val changeBuckets = LinkedHashMap<String, MutableList<Pair<String, PersonChangeDto>>>()
+    changes.forEach { change ->
+        val raw = change.createdAt?.takeIf { it.isNotBlank() } ?: return@forEach
+        changeBuckets.getOrPut(raw.take(10)) { mutableListOf() }.add(raw to change)
+    }
+    val dayKeys = LinkedHashSet<String>()
+    dayKeys.addAll(photoBuckets.keys)
+    dayKeys.addAll(changeBuckets.keys)
+    return dayKeys.sortedDescending().map { day ->
+        val entries = buildList {
+            photoBuckets[day]?.let { bucket ->
+                val sorted = bucket.sortedByDescending { it.first }
+                // 「现场走访拍照 N 张 · 13:00」：取最新一张的时刻（HH:mm），
+                // 解析不出（格式异常）就只写张数
+                val latest = sorted.first().first
+                add(
+                    WalkEntry.Photos(
+                        timeLabel = latest.takeIf { it.length >= 16 }?.drop(11)?.take(5),
+                        sortKey = latest,
+                        photos = sorted.map { it.second },
+                    )
+                )
+            }
+            changeBuckets[day]?.forEach { (raw, change) ->
+                add(WalkEntry.Change(change, raw))
+            }
+        }.sortedByDescending { it.sortKey }
+        WalkDay(day, entries)
+    }
+}
+
+/** 日期头文案：2026-10-16 → 10月16日；格式异常时原样返回，不让脏数据炸掉整卡 */
+private fun walkDayLabel(dateKey: String): String {
+    val parts = dateKey.split("-")
+    if (parts.size != 3) return dateKey
+    val month = parts[1].toIntOrNull() ?: return dateKey
+    val day = parts[2].toIntOrNull() ?: return dateKey
+    return "${month}月${day}日"
+}
+
+/**
+ * 档案变更类型 → 中文标签。后端 person_change_log 的 change_type 只有四种
+ * （V001__init_schema.sql：CREATE/UPDATE/STATUS_CHANGE/TAG），
+ * 未认识的值显示原串——宁可看到英文码也不显示「未知」误导人。
+ */
+private fun changeTypeLabel(type: String?): String = when (type) {
+    "CREATE" -> "建档"
+    "UPDATE" -> "修改"
+    "STATUS_CHANGE" -> "状态变更"
+    "TAG" -> "标签"
+    else -> type ?: "变更"
+}
+
+/**
+ * 变更类型 → 胶囊底色。
+ *
+ * 建档给绿（户里多了一条记录，通常是好事）、状态变更给琥珀（迁出/死亡这类
+ * 回访时要留意的）、其余中性灰。分色不是为了好看：一条时间线里几十行变更，
+ * 靠颜色能一眼分出「这次动的是性质还是细节」，不必逐行读四个汉字。
+ */
+private fun changeTypeColor(type: String?, tokens: AppTokens): Color = when (type) {
+    "CREATE" -> tokens.green
+    "STATUS_CHANGE" -> tokens.amber
+    else -> tokens.ink2
+}
 
 /**
  * 放大查看，并在这一屏直接删除。

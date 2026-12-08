@@ -315,17 +315,19 @@ router.put('/villages/contact', requirePermission('grid:manage'), async (req: Re
   return ok(res, { villageName: village, manager: manager || null, phone: phone || null }, '已保存');
 });
 
-/** 删除网格（物理删除；若网格下仍有人口/家庭则拒绝，需先转移或删除） */
+/** 删除网格（物理删除；只要仍挂有任何人员——含历史档案——或家庭即拒绝，需先转移或删除） */
 router.delete('/:id', requirePermission('grid:manage'), async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   const grid = await queryOne<any>('SELECT id, name FROM grid WHERE id = ?', [id]);
   if (!grid) throw new AppError('网格不存在', 404, 'NOT_FOUND');
 
+  // 网格删除保护（审计 P2）：必须数**全部**人员（含已注销/迁出/死亡等历史档案）。
+  // 此前只数在册人员，全网格的人都注销后就能删网格——历史档案的 person.grid_id
+  // 随即指向不存在的网格（悬空），详情页/列表的 grid_name 显示为 NULL。
+  // 选择「有挂靠即 409 拒绝」而非「删除时置 NULL」：防误删，历史档案的归属关系
+  // 是可追溯信息，静默清空会丢掉「这个人曾属于哪个网格」的线索。
   const personCount = Number(
-    (await queryOne<any>(
-      `SELECT COUNT(*) AS cnt FROM person WHERE grid_id = ? AND ${activeSql('person')}`,
-      [id]
-    ))?.cnt || 0
+    (await queryOne<any>(`SELECT COUNT(*) AS cnt FROM person WHERE grid_id = ?`, [id]))?.cnt || 0
   );
   // 只数「在册家庭」：全户死亡的家庭在工作台与家庭列表里都已不可见，
   // 若这里仍拿它挡住删除，用户会看到「提示 1 户、列表 0 户」的矛盾。
@@ -337,7 +339,7 @@ router.delete('/:id', requirePermission('grid:manage'), async (req: Request, res
   );
   if (personCount > 0 || familyCount > 0) {
     throw new AppError(
-      `网格「${grid.name}」下仍有 ${personCount} 名在册人员、${familyCount} 户家庭，请先转移或删除后再删除网格`,
+      `网格「${grid.name}」下仍有 ${personCount} 名人员（含已注销等历史档案）、${familyCount} 户家庭，请先转移或删除后再删除网格`,
       409,
       'GRID_IN_USE'
     );

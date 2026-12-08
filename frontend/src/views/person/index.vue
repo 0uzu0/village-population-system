@@ -371,15 +371,20 @@ function statusTag(s: string): any { return statusTagType(s); }
  * 列表查询。请求参数由 buildParams() 统一组装（数组字段转逗号串、布尔开关转 'true'/'false'），
  * 查询完把条件写回地址栏，从详情页返回时才能还原现场。
  */
+// 请求序号守卫：搜索/翻页/筛选快速连点时，先发出的请求可能后返回，
+// 若不加防护旧响应会覆盖新结果，列表与筛选条件对不上
+let loadSeq = 0;
 async function load() {
+  const seq = ++loadSeq;
   loading.value = true;
   try {
     const res = await personApi.list(buildParams());
+    if (seq !== loadSeq) return; // 已有更新的请求发出，旧响应作废
     list.value = res.data.list;
     total.value = res.data.total;
     syncUrl();
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 

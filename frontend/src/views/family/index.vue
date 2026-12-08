@@ -152,7 +152,7 @@
           </el-table-column>
           <el-table-column v-if="auth.hasPermission('family:manage')" label="操作" width="80">
             <template #default="{ row }">
-              <el-button link type="danger" size="small" @click="removeMember(row.memberId)">移除</el-button>
+              <el-button link type="danger" size="small" @click="removeMember(row.memberId, row.person.name)">移除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -597,8 +597,19 @@ async function addMember() {
   load();
   await promptVacatedHeads(res?.data?.headVacated);
 }
-async function removeMember(memberId: number) {
+async function removeMember(memberId: number, memberName?: string) {
   if (!detail.value) return;
+  try {
+    // 移除成员切断的是档案与家庭的关联，误触一次就要重查重挂，
+    // 必须让操作者看清要移除的是谁再动手
+    await ElMessageBox.confirm(
+      `确定将成员「${memberName || '未知'}」从本户移除吗？\n\n移除后该人员档案保留，只是不再计入本户成员。`,
+      '移除成员确认',
+      { type: 'warning', confirmButtonText: '移除', cancelButtonText: '取消' }
+    );
+  } catch {
+    return; // 用户取消
+  }
   await familyApi.removeMember(detail.value.id, memberId);
   ElMessage.success('成员已移除');
   openDetail({ id: detail.value.id });

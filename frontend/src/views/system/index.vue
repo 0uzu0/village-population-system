@@ -488,8 +488,11 @@ async function loadDicts() {
 }
 
 onMounted(() => {
-  loadAudit();
-  loadDicts();
+  // 防御性权限判断：审计列表需要 audit:view，字典接口在服务端挂在 dashboard:view 下
+  // （见 backend/src/modules/audit.ts 的 /dicts/:type 路由）。权限不足时跳过对应加载，
+  // 页签留空态；单用户部署下 admin 拥有全部权限码，此判断对现有用户无感。
+  if (auth.hasPermission('audit:view')) loadAudit();
+  if (auth.hasPermission('dashboard:view')) loadDicts();
 });
 </script>
 

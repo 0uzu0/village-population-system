@@ -63,6 +63,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
 import { statisticsApi } from '@/api';
+import { useAuthStore } from '@/stores/auth';
 import { genderLabel } from '@/utils/format';
 import VpChart from '@/components/VpChart.vue';
 import type { EChartsOption } from 'echarts';
@@ -132,17 +133,21 @@ function typeTag(t: string) {
   return map[t] || 'info';
 }
 onMounted(async () => {
+  const auth = useAuthStore();
   // 用 allSettled 而不是 all：任一接口失败不该把另外两块也一起拖成空白，
   // 更不该让所有卡片默默显示 0（用户会当成「真的没人」）。
+  // distributions 接口需要 statistics:view 权限，而本页路由 meta 只有 dashboard:view，
+  // 无该权限的账号一进工作台就吃 403——没有权限就跳过该请求，图表区留空态。
   const [d, di, c] = await Promise.allSettled([
     statisticsApi.dashboard(),
-    statisticsApi.distributions(),
+    auth.hasPermission('statistics:view') ? statisticsApi.distributions() : Promise.resolve(null),
     statisticsApi.changes(),
   ]);
   const errors: string[] = [];
   if (d.status === 'fulfilled') dash.value = d.value.data ?? {};
   else errors.push(`统计卡片：${errText(d.reason)}`);
-  if (di.status === 'fulfilled') dist.value = di.value.data ?? { age: [], gender: [], grids: [] };
+  // 无权限跳过时 di 为 null：?. 短路后落到空数组默认值，图表自然留空
+  if (di.status === 'fulfilled') dist.value = di.value?.data ?? { age: [], gender: [], grids: [] };
   else errors.push(`分布图表：${errText(di.reason)}`);
   if (c.status === 'fulfilled') changes.value = c.value.data || [];
   else errors.push(`变更流水：${errText(c.reason)}`);

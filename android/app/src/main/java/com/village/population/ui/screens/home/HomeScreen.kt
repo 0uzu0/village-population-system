@@ -1,6 +1,5 @@
 package com.village.population.ui.screens.home
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +51,6 @@ import com.village.population.data.remote.dto.DashboardDto
 import com.village.population.data.remote.dto.PendingSummaryDto
 import com.village.population.data.remote.dto.QuickGroupDto
 import com.village.population.data.remote.dto.TagDto
-import com.village.population.data.repository.FocusGroupQuery
 import com.village.population.data.repository.MetaRepository
 import com.village.population.ui.LocalAppContainer
 import com.village.population.ui.components.AppDivider
@@ -249,7 +247,6 @@ private fun HomeSkeleton() {
 
 @Composable
 fun HomeScreen(onNavigate: (String) -> Unit) {
-    val context = LocalContext.current
     val container = LocalAppContainer.current
     val vm: HomeViewModel = com.village.population.ui.containerViewModel { HomeViewModel(it.metaRepository) }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -334,7 +331,11 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
             // 而开会要报的只有第一个；三个参照值现在收进同一张卡的一行。
             state.dashboard?.let { d ->
                 item {
-                    PopulationHeroCard(d) { onNavigate(Routes.PERSONS) }
+                    PopulationHeroCard(
+                        d = d,
+                        onOpenList = { onNavigate(Routes.PERSONS) },
+                        onOpenFamilies = { onNavigate(Routes.FAMILIES) },
+                    )
                 }
             }
 
@@ -393,24 +394,11 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                                 byAge = group.byAge,
                                 showCard = false,
                             ) {
-                                // 把族群翻译成筛选条件：
-                                //  · 年龄类（老年/未成年）按出生日期筛，跟他有没有标签无关；
-                                //  · 身份类按标签筛，且必须用 tagCodes（党员 = 正式 + 预备），
-                                //    只用 code 会少一截人。
-                                val query = FocusGroupQuery.build(group, state.tags)
-                                if (query == null) {
-                                    // 解析不出标签就**不要跳**：不加筛选地跳过去，
-                                    // 等于把「低保对象 62 人」变成一个全村 1200 人的名单，
-                                    // 用户不会知道是筛错了，只会以为名单本来就这样。
-                                    Toast.makeText(
-                                        context,
-                                        "本机还没有标签字典（需要联网同步一次），暂时无法按「${group.label}」筛选",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                } else {
-                                    container.personFilterBus.post(query, group.label)
-                                    onNavigate(Routes.PERSONS)
-                                }
+                                // 跳重点人群专页：分类卡常驻专页顶部，看完一类横滑切下一类，
+                                // 不用回工作台重新点（以前是往 PersonFilterBus 塞条件跳人员列表，
+                                // 条件是一次性消费的，换类必须折返）。标签字典缺失时不再在这里
+                                // 拦截——专页自己会解析 FocusGroupQuery，解析不出会给出行内提示。
+                                onNavigate(Routes.keyGroups(group.code))
                             }
                         }
                     }
@@ -455,7 +443,11 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
  * 收成一行「仅统计在册人口 · 口径说明」，点开是逐字原文。
  */
 @Composable
-private fun PopulationHeroCard(d: DashboardDto, onOpenList: () -> Unit) {
+private fun PopulationHeroCard(
+    d: DashboardDto,
+    onOpenList: () -> Unit,
+    onOpenFamilies: () -> Unit,
+) {
     val t = AppTheme.tokens
     var caliberOpen by remember { mutableStateOf(false) }
     Surface(
@@ -513,7 +505,10 @@ private fun PopulationHeroCard(d: DashboardDto, onOpenList: () -> Unit) {
             Row(Modifier.fillMaxWidth()) {
                 RefStat("户籍", d.hukouCount, Modifier.weight(1f))
                 RefStat("流动", d.floatingCount, Modifier.weight(1f))
-                RefStat("家庭户", d.familyCount, Modifier.weight(1f))
+                // 家庭户可点：与「户籍」「流动」不同，它下面是一份可以按户翻的名单，
+                // 而名单只有一个入口就够——底栏四个 Tab 已经被人口/待核查占满，
+                // 再加一个「家庭」等于把四个功能挤成五个、每个都变窄
+                RefStat("家庭户", d.familyCount, Modifier.weight(1f), onOpenFamilies)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -567,11 +562,25 @@ private fun PopulationHeroCard(d: DashboardDto, onOpenList: () -> Unit) {
     }
 }
 
-/** 主数字卡里的一个参照值：15sp 数字 + 11.5sp 标签，横向排开 */
+/**
+ * 主数字卡里的一个参照值：15sp 数字 + 11.5sp 标签，横向排开。
+ *
+ * onClick 非空时整行可点，并补一颗 12dp 的「›」：一个没有箭头、没有底色的
+ * 数字看起来就是死的，用户不会去试；箭头是这里唯一的「可点」暗示，
+ * 而它又小到不会破坏三个参照值之间的平权关系。
+ */
 @Composable
-private fun RefStat(label: String, value: Int, modifier: Modifier = Modifier) {
+private fun RefStat(
+    label: String,
+    value: Int,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
     val t = AppTheme.tokens
-    Row(modifier, verticalAlignment = Alignment.Bottom) {
+    Row(
+        modifier = if (onClick == null) modifier else modifier.clickableNoRipple(true, onClick),
+        verticalAlignment = Alignment.Bottom,
+    ) {
         Text(
             "$value",
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp).tabular(),
@@ -587,6 +596,14 @@ private fun RefStat(label: String, value: Int, modifier: Modifier = Modifier) {
             maxLines = 1,
             modifier = Modifier.padding(bottom = 1.dp),
         )
+        if (onClick != null) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = t.ink3,
+                modifier = Modifier.size(12.dp).padding(bottom = 1.dp),
+            )
+        }
     }
 }
 

@@ -79,6 +79,8 @@ class SettingsStore(private val context: Context) {
         val TOKEN = stringPreferencesKey("token")
         val USER_JSON = stringPreferencesKey("user_json")
         val LAST_SYNC_AT = stringPreferencesKey("last_sync_at")
+        // APK 更新代理地址（v2.8.0 新增）：空 = 直连 GitHub release
+        val UPDATE_PROXY_URL = stringPreferencesKey("update_proxy_url")
     }
 
     /**
@@ -94,6 +96,27 @@ class SettingsStore(private val context: Context) {
     val lastSyncAtFlow: Flow<Long> = context.settingsDataStore.data.map { it[Keys.LAST_SYNC_AT]?.toLongOrNull() ?: 0L }
 
     suspend fun currentBaseUrl(): String = baseUrlFlow.first()
+
+    /**
+     * APK 更新代理地址（v2.8.0 新增）。
+     *
+     * 为什么做成可配置：旧版把第三方镜像 `https://v4.gh-proxy.org/` 硬编码进
+     * UpdateRepository，等于默认替用户选了一个不可信的中转方——镜像一旦失效
+     * 或被劫持，下载到的 APK 就可能被替换。改为「直连为主、代理可选」：
+     * 默认空 = 直连 GitHub release；国内网络不佳的用户自行填写镜像地址后才走代理。
+     */
+    val updateProxyUrlFlow: Flow<String> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.UPDATE_PROXY_URL]?.takeIf { it.isNotBlank() } ?: ""
+    }
+
+    // 返回非空 String（空串表示直连）：ProfileScreen 的调用点
+    // `runCatching { currentUpdateProxyUrl() }.getOrDefault("")` 直接赋给非空状态
+    suspend fun currentUpdateProxyUrl(): String = updateProxyUrlFlow.first()
+
+    /** 空值 / 空白一律落成空串 = 直连 GitHub */
+    suspend fun saveUpdateProxyUrl(raw: String?) {
+        context.settingsDataStore.edit { it[Keys.UPDATE_PROXY_URL] = raw?.trim().orEmpty() }
+    }
 
     /** 冷启动时调用一次，把持久化的地址装进内存镜像 */
     suspend fun refreshCache() {

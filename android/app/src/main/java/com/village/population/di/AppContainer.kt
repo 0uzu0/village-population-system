@@ -108,7 +108,8 @@ class AppContainer(context: Context) {
      * 独立于上面那套 api 的 OkHttp/Retrofit：GitHub 请求不能带 BaseUrlInterceptor
      * （它会把 host 改写成村级服务器）也不能带 AuthInterceptor（Bearer 头）。
      */
-    val updateRepository = UpdateRepository(appContext)
+    // 传入 settings：APK 更新代理地址从设置读取（默认空 = 直连 GitHub）
+    val updateRepository = UpdateRepository(appContext, settings)
 
     /**
      * 更新流程的**唯一**控制器。

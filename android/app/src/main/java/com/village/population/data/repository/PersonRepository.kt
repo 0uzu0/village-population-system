@@ -104,15 +104,35 @@ class PersonRepository(
     }
 
     /**
-     * 下载全量人员名单到本机。
+     * 下载全量人员名单到本机（「我的 → 离线整村包」）。
      *
-     * 一次 200 条（后端 pageSize 上限），7600 人大约 39 个来回。**只有全部成功才落盘**：
-     * 中途断网就写进去的话，会得到一份「缺了几个村」的名单，比没有更危险——
-     * 现场搜不到人，会以为这个人不在村里。
+     * 优先走 `GET /persons/offline-bundle`：一个请求拿一张全量快照，并且带标签。
+     * 老服务端没有这个端点（404/405）时回退到翻页拉取——手机端更新通常比服务端慢，
+     * 不能因为服务端先升级就让 App 白屏。其余错误（401/403/网络）一律上抛，
+     * 否则一次鉴权失败会被伪装成「正在慢慢下载」。
+     *
+     * **只有全部成功才落盘**：中途断网就写进去的话，会得到一份「缺了几个村」的名单，
+     * 比没有更危险——现场搜不到人，会以为这个人不在村里。
      *
      * @param onProgress 已下载条数，用于界面上的进度文案
      */
     suspend fun syncIndex(onProgress: (Int) -> Unit = {}): Int = withContext(Dispatchers.IO) {
+        val all = try {
+            val bundle = exec.data { api.offlineBundle() }
+            onProgress(bundle.persons.size)
+            bundle.persons
+        } catch (e: ApiException) {
+            if (e.httpStatus != 404 && e.httpStatus != 405) throw e
+            downloadByPages(onProgress)
+        }
+        // 空包不覆盖已有名单：宁可让用户看到「下载失败、仍用旧包」，也不要手里一份空名单
+        if (all.isEmpty()) throw IOException("服务端没有返回任何人员，本地名单保持不变")
+        index.save(all)
+        all.size
+    }
+
+    /** 翻页拉全量的兜底路径：7600 人按 200/页约 39 个来回 */
+    private suspend fun downloadByPages(onProgress: (Int) -> Unit): List<PersonDto> = withContext(Dispatchers.IO) {
         val all = mutableListOf<PersonDto>()
         var page = 1
         while (true) {
@@ -131,8 +151,7 @@ class PersonRepository(
             if (res.list.isEmpty() || res.list.size < SYNC_PAGE_SIZE || all.size >= res.total) break
             page++
         }
-        index.save(all)
-        all.size
+        all
     }
 
     /** 本地名单已缓存的人数；0 = 还没下载过 */
@@ -146,8 +165,8 @@ class PersonRepository(
     /**
      * 名单过期就静默刷新一次。
      *
-     * **只刷已经下载过的**：首次下载 7600 人要走 39 个来回、几 MB 流量，
-     * 必须由用户在「我的 → 离线名单」里显式点一次；之后每天自动续一次是合理的。
+     * **只刷已经下载过的**：首次下载是几 MB 流量（村里常是流量卡），
+     * 必须由用户在「我的 → 离线整村包」里显式点一次；之后每天自动续一次是合理的。
      *
      * @return 是否真的发起了刷新（用于测试与界面判断，不关心可不接）
      */

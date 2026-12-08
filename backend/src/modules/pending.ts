@@ -11,6 +11,7 @@ import { syncPersonTags } from '../services/personTags';
 import { PERSON_STATUSES, isActiveStatus } from '../utils/personStatus';
 import { pickPopulationTags } from '../utils/populationTags';
 import { normalizeRelation } from '../utils/relation';
+import { tsRandPart } from '../utils/id';
 import { z } from 'zod';
 
 const router = Router();
@@ -204,7 +205,9 @@ router.post('/:id/confirm', requirePermission('excel:import'), idempotent('PENDI
   const birthDate = birthFromIdCard(idCard) || formatDate(p.birth_date);
   const gender = p.gender || genderFromIdCard(idCard) || 'MALE';
 
-  const personNo = `P${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  // 随机段叠加进程内单调计数器（utils/id.ts），消除同毫秒撞号——
+  // person_no 有唯一索引 uk_person_no，同毫秒连续转正多人都撞在这 4 位随机段上
+  const personNo = `P${tsRandPart(4)}`;
   // 导入时记下的状态：迁出/死亡人员在补录身份证后仍然保持原状态，
   // 不能因为「确认入库」这一步就变回正常（否则他会重新出现在所有人口统计里）。
   const personStatus = p.person_status || 'NORMAL';

@@ -49,7 +49,10 @@ import com.village.population.ui.LocalAppContainer
 import com.village.population.ui.components.LoadingBox
 import com.village.population.ui.components.SyncConflictHost
 import com.village.population.ui.screens.capture.CaptureScreen
+import com.village.population.ui.screens.family.FamilyDetailScreen
+import com.village.population.ui.screens.family.FamilyListScreen
 import com.village.population.ui.screens.home.HomeScreen
+import com.village.population.ui.screens.keygroup.KeyGroupScreen
 import com.village.population.ui.screens.login.LoginScreen
 import com.village.population.ui.screens.pending.PendingScreen
 import com.village.population.ui.screens.person.PersonDetailScreen
@@ -68,16 +71,30 @@ object Routes {
     const val PROFILE = "profile"
     const val CAPTURE = "capture"
 
+    /** 家庭户列表：从工作台「家庭户」参照值点进来，不是底部 Tab */
+    const val FAMILIES = "families"
+
+    /** 重点人群专页：分类 chips + 该类人员名单，从工作台「重点人群」卡片点进来 */
+    const val KEY_GROUPS = "key-groups"
+
     private const val PERSON_DETAIL_BASE = "person"
     private const val PERSON_EDIT_BASE = "personEdit"
+    private const val FAMILY_DETAIL_BASE = "family"
 
     const val PERSON_DETAIL = "$PERSON_DETAIL_BASE/{personId}"
     const val PERSON_EDIT = "$PERSON_EDIT_BASE/{personId}"
+    const val FAMILY_DETAIL = "$FAMILY_DETAIL_BASE/{familyId}"
 
     fun personDetail(id: Int) = "$PERSON_DETAIL_BASE/$id"
 
     /** personId = 0 表示新增 */
     fun personEdit(id: Int = 0) = "$PERSON_EDIT_BASE/$id"
+
+    fun familyDetail(id: Int) = "$FAMILY_DETAIL_BASE/$id"
+
+    /** groupCode = 分类 code（如 LOW_INCOME_PERSON），空则进页默认选第一类 */
+    fun keyGroups(groupCode: String? = null) =
+        if (groupCode.isNullOrBlank()) KEY_GROUPS else "$KEY_GROUPS?group=$groupCode"
 
     fun capture(personId: Int? = null) =
         if (personId == null) CAPTURE else "$CAPTURE?personId=$personId"
@@ -299,6 +316,49 @@ fun AppRoot() {
                         PersonListScreen(
                             onOpenPerson = { id -> navController.navigate(Routes.personDetail(id)) },
                             onCreatePerson = { navController.navigate(Routes.personEdit(0)) },
+                        )
+                    }
+                }
+
+                composable(Routes.FAMILIES) {
+                    // 家庭户从工作台压栈进来（不是 Tab），所以必须有返回箭头：
+                    // 没有底栏高亮兜底，用户只能靠它回工作台
+                    Box(Modifier.fillMaxSize().shieldClickThrough()) {
+                        FamilyListScreen(
+                            onOpenFamily = { id -> navController.navigate(Routes.familyDetail(id)) },
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                }
+
+                composable(
+                    route = Routes.FAMILY_DETAIL,
+                    arguments = listOf(navArgument("familyId") { type = NavType.IntType }),
+                ) { entry ->
+                    val familyId = entry.arguments?.getInt("familyId") ?: 0
+                    Box(Modifier.fillMaxSize().shieldClickThrough()) {
+                        FamilyDetailScreen(
+                            familyId = familyId,
+                            onOpenPerson = { id -> navController.navigate(Routes.personDetail(id)) },
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                }
+
+                composable(
+                    // 重点人群专页：工作台「重点人群」卡片带分类 code 进来；
+                    // 不带参数时页面自己默认选第一类。非 Tab，靠返回箭头回工作台
+                    route = "${Routes.KEY_GROUPS}?group={group}",
+                    arguments = listOf(
+                        navArgument("group") { type = NavType.StringType; defaultValue = "" },
+                    ),
+                ) { entry ->
+                    val groupCode = entry.arguments?.getString("group")?.takeIf { it.isNotBlank() }
+                    Box(Modifier.fillMaxSize().shieldClickThrough()) {
+                        KeyGroupScreen(
+                            initialGroup = groupCode,
+                            onBack = { navController.popBackStack() },
+                            onOpenPerson = { id -> navController.navigate(Routes.personDetail(id)) },
                         )
                     }
                 }
