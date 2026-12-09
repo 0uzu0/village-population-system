@@ -9,13 +9,18 @@ deploy/
 ├── docker-compose.yml      # 生产编排（frontend + backend + mysql）
 ├── .env.example            # 环境变量示例（复制为 .env 后填写）
 ├── data/uploads/           # 附件（现场照片 / 合同扫描件）—— 绑载到宿主机的真实目录
-├── backups/                # 备份产物（数据库 .sql.gz + 附件 .tar.gz，两份成对）
+├── backups/                # 备份产物（数据库 .sql.gz + 附件 .tar.gz，两份成对）+ manifest.txt
 ├── scripts/
-│   ├── backup.sh           # 数据库 + 附件备份
+│   ├── backup.sh           # 数据库 + 附件备份（写 manifest、可 --verify 实导校验）
+│   ├── backup-guard.sh     # 备份完好性巡检（gzip/附件包/manifest 摘要/成对/新鲜度）
+│   ├── test-backup-guard.sh# backup-guard 的行为测试（12 个场景，用假备份目录）
 │   ├── restore.sh          # 数据库恢复
 │   ├── healthcheck.sh      # 健康检查
-│   ├── update.sh           # 镜像升级
-│   └── rollback.sh         # 版本回滚
+│   ├── doctor.sh           # 一键体检（配置/容器/端口/磁盘/证书/备份新鲜度）
+│   ├── update.sh           # 镜像升级（强制重建 + 失败自动回滚）
+│   ├── rollback.sh         # 版本回滚
+│   ├── fix-mysql-auth.sh   # 修复 MySQL 认证插件不匹配（老部署升级偶发）
+│   └── diag-system-tags.sql# 标签数据诊断查询（排查标签统计对不上时用）
 └── README.md
 ```
 
@@ -115,6 +120,56 @@ docker compose ps           # 查看状态
 - **备份**：`scripts/backup.sh` 会同时备份**数据库与附件**，两份必须成对保存、成对恢复
   （附件的归属关系在数据库里，缺一份都会导致照片找不到主人或彻底丢失）。
   请把 `backups/` 同步到独立存储（另一台机器 / NAS / 移动硬盘）。
+  **备份写完之后还要有人回头看它是否还完好**——`scripts/backup-guard.sh` 负责这件事，见下节。
+
+## 备份巡检（backup-guard.sh）
+
+`backup.sh` 保证「写的时候是对的」，`backup-guard.sh` 保证「放久了还是对的」。
+
+这两件事必须分开：备份文件放在磁盘上会**静默损坏**（坏道、写入被截断、同步中断留半个文件、
+被人手工删掉其中一个），而 `backup.sh` 只在那天凌晨跑过一次，它不知道自己写下的东西第二天变成了什么样。
+等到真要恢复的时候才发现备份是坏的，等于没有备份。
+
+```bash
+./scripts/backup-guard.sh                    # 巡检最新一对备份，人读输出
+./scripts/backup-guard.sh --quiet            # 只在有问题时输出（cron 用）
+./scripts/backup-guard.sh --json             # 机器可读，便于接监控
+./scripts/backup-guard.sh --file backups/village_population_20261016_201500.sql.gz   # 指定某一档
+```
+
+它检查 7 项：
+
+| 项 | 判据 | 失败说明什么 |
+|----|------|-------------|
+| 最新备份 | `backups/` 里按文件名时间戳取最新的一对 | 目录不存在 / 一个备份都没有 |
+| 成对 | 同一时间戳的 `.sql.gz` 与 `uploads_*.tar.gz` 都在 | 少了附件包 → 恢复后照片全丢 |
+| 数据库 gzip 完整性 | `gzip -t` 通过 | 文件损坏或被截断 |
+| 附件包完整性 | `tar -tzf` 能列出条目且非空 | 包损坏 / 空包（备份时附件目录就是空的） |
+| manifest 校验 | 重算 sha256 与 `manifest.txt` 里写的一致 | 文件在落盘后被改动或损坏 |
+| 库与附件交叉 | 现库 `file_info` 条数 vs 包内文件数（容器不在则降级 WARN） | 附件包漏备了一大批 |
+| 新鲜度 | 最新备份的年龄（默认 >48h WARN、>72h FAIL） | 定时任务停了 —— 最常见也最致命 |
+
+另外 `.bad` 残留（`backup.sh --verify` 判定失败后改名的文件）会作为 WARN 报出来，
+提醒你去看那次为什么校验没过。
+
+退出码：`0` 可用（可能有 WARN）、`1` 有 FAIL、`2` 参数错误。所以接 cron 告警很直接：
+
+```bash
+# 每日 02:00 备份并实导校验，03:00 巡检
+0 2 * * * cd /opt/village-population && ./scripts/backup.sh --verify >> backups/backup.log 2>&1
+0 3 * * * cd /opt/village-population && ./scripts/backup-guard.sh --quiet >> backups/guard.log 2>&1 \
+  || curl -fsS "https://<告警通道>" -d "备份巡检失败，见 backups/guard.log"
+```
+
+与另外两个脚本的分工：`doctor.sh` 第 7 项只看「最近备份时间与大小」够不够新（体检的一部分），
+`backup-guard.sh` 才真正**读文件、算摘要、开包数条目**。两者阈值口径一致（48 小时），
+可以都挂，不冲突。
+
+脚本自身有测试，改了它之后先跑一遍：
+
+```bash
+bash deploy/scripts/test-backup-guard.sh    # 12 个场景，重点覆盖各种失败分支
+```
 
 ## 备份与恢复附件
 

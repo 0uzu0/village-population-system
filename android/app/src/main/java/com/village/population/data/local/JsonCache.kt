@@ -8,6 +8,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.serializer
 import java.io.File
+import java.security.MessageDigest
 
 /** 带时间戳的缓存条目。离线时界面要显示「数据截至 x 月 x 日」，时间戳是必须的 */
 data class CachedEntry<T>(val savedAt: Long, val value: T)
@@ -26,9 +27,18 @@ data class CachedEntry<T>(val savedAt: Long, val value: T)
 class JsonCache(private val rootDir: File, private val json: Json) {
 
     private fun fileFor(key: String): File {
-        // 键里可能带筛选条件（含中文、逗号、等号），统一换成文件名安全字符
-        val safe = key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-        return File(rootDir, "$safe.json")
+        // 键里可能带筛选条件（含中文、逗号、等号），统一换成文件名安全字符。
+        //
+        // 为什么不能只做「替换 + 截断」：中文筛选条件会被整片压成下划线，
+        // 「张」和「李」都变成 `_`，两个不同的筛选于是落到同一个文件上——
+        // 用户切了筛选条件却看到上一次的结果，且没有任何报错。这类串味
+        // 只在特定输入组合下出现，靠人工复现几乎找不到。
+        // 所以可读前缀只留作排查线索（看文件名能猜出大概是什么筛选），
+        // 真正决定文件身份的是原文摘要：不同 key 必不同文件名，相同 key 必相同。
+        val readable = key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+        val digest = MessageDigest.getInstance("MD5").digest(key.toByteArray(Charsets.UTF_8))
+        val suffix = digest.take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return File(rootDir, "$readable-$suffix.json")
     }
 
     fun <T> put(key: String, serializer: KSerializer<T>, value: T) {

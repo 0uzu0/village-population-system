@@ -57,6 +57,7 @@ import com.village.population.ui.containerViewModel
 import com.village.population.ui.theme.AppShapes
 import com.village.population.ui.theme.AppTheme
 import com.village.population.util.DateText
+import com.village.population.util.KeyGroupText
 import com.village.population.util.toUserMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -162,11 +163,12 @@ class KeyGroupViewModel(
      * 点成 1200 人的全村名单（见 FocusGroupQuery 的注释）。
      */
     fun selectGroup(group: QuickGroupDto) {
-        val query = FocusGroupQuery.build(group, tags)
-        if (query == null) {
+        // 「能不能下钻」的判定与行内提示统一走 KeyGroupText：卡片上的数字来自
+        // group.count，下钻却要先把标签名解析成 id，两处各判一次迟早会分叉
+        if (!KeyGroupText.canDrillDown(group, tags)) {
             _state.update {
                 it.copy(
-                    resolveHint = "本机还没有标签字典（需要联网同步一次），暂时无法按「${group.label}」筛选",
+                    resolveHint = KeyGroupText.drillDownHint(group),
                     selected = null,
                     query = null,
                     list = emptyList(),
@@ -176,6 +178,7 @@ class KeyGroupViewModel(
             }
             return
         }
+        val query = FocusGroupQuery.build(group, tags) ?: return
         _state.update {
             it.copy(
                 selected = group,
@@ -265,7 +268,7 @@ fun KeyGroupScreen(
                 ) {
                     items(state.groups, key = { it.code }) { group ->
                         AppChip(
-                            text = "${group.label} ${group.count}",
+                            text = KeyGroupText.chipText(group),
                             selected = group.code == state.selected?.code,
                             onClick = { vm.selectGroup(group) },
                         )
@@ -276,9 +279,9 @@ fun KeyGroupScreen(
                 }
                 val selected = state.selected
                 if (selected == null) {
-                    EmptyBox(message = "请选择上方分类")
+                    EmptyBox(message = KeyGroupText.NO_SELECTION)
                 } else if (state.loading && state.list.isEmpty()) {
-                    LoadingBox(text = "加载${selected.label}…")
+                    LoadingBox(text = KeyGroupText.loadingText(selected))
                 } else if (state.error != null && state.list.isEmpty()) {
                     ErrorBox(
                         message = state.error ?: "加载失败",
@@ -286,8 +289,8 @@ fun KeyGroupScreen(
                     )
                 } else if (state.list.isEmpty()) {
                     EmptyBox(
-                        message = "「${selected.label}」下暂无人员",
-                        description = "有符合条件的在册人员后会显示在这里",
+                        message = KeyGroupText.emptyMessage(selected),
+                        description = KeyGroupText.EMPTY_DESCRIPTION,
                     )
                 } else {
                     LazyColumn(
@@ -297,7 +300,7 @@ fun KeyGroupScreen(
                     ) {
                         item(key = "header") {
                             Text(
-                                "${selected.label} · 共 ${state.total} 人",
+                                KeyGroupText.headerText(selected, state.total),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.ink3,
                             )
@@ -316,7 +319,7 @@ fun KeyGroupScreen(
                                 }
                             } else if (!state.hasMore) {
                                 Text(
-                                    "已全部加载",
+                                    KeyGroupText.ALL_LOADED,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tokens.ink3,
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -382,8 +385,7 @@ private fun KeyPersonRow(person: PersonDto, onClick: () -> Unit) {
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "${if (person.gender == "FEMALE") "女" else "男"} · " +
-                            "${person.age ?: DateText.ageOf(person.birthDate) ?: "?"} 岁",
+                        KeyGroupText.genderAgeText(person),
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.ink3,
                         maxLines = 1,
@@ -391,11 +393,7 @@ private fun KeyPersonRow(person: PersonDto, onClick: () -> Unit) {
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    listOfNotNull(
-                        person.idCard?.takeIf { it.isNotBlank() },
-                        person.phone?.takeIf { it.isNotBlank() }
-                            ?: person.liveAddress?.takeIf { it.isNotBlank() },
-                    ).joinToString(" · ").ifBlank { "—" },
+                    KeyGroupText.idLine(person),
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.ink2,
                     maxLines = 1,
@@ -407,11 +405,11 @@ private fun KeyPersonRow(person: PersonDto, onClick: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        person.tags.take(4).forEach { tag ->
+                        KeyGroupText.visibleTags(person.tags).forEach { tag ->
                             TagPill(tag.name, parseHexColor(tag.color, tokens.brand))
                         }
-                        if (person.tags.size > 4) {
-                            TagPill("+${person.tags.size - 4}", tokens.ink3)
+                        KeyGroupText.overflowTagText(person.tags)?.let { more ->
+                            TagPill(more, tokens.ink3)
                         }
                     }
                 }

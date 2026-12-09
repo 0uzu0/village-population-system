@@ -54,7 +54,7 @@ import com.village.population.ui.components.clickableNoRipple
 import com.village.population.ui.components.tabular
 import com.village.population.ui.theme.AppShapes
 import com.village.population.ui.theme.AppTheme
-import com.village.population.util.PersonText
+import com.village.population.util.FamilyText
 import com.village.population.util.toUserMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -179,7 +179,7 @@ fun FamilyListScreen(
                 actions = {
                     // 户数放在标题栏：筛选/搜索后「到底有多少户」要随时看得见
                     Text(
-                        "共 ${state.total} 户",
+                        FamilyText.totalText(state.total),
                         style = MaterialTheme.typography.bodyMedium.tabular(),
                         color = tokens.ink2,
                         modifier = Modifier.padding(end = 16.dp),
@@ -244,7 +244,7 @@ fun FamilyListScreen(
                     } else {
                         item {
                             Text(
-                                "已显示全部 ${state.total} 户",
+                                FamilyText.allShownText(state.total),
                                 style = MetaTextStyle,
                                 color = tokens.ink3,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
@@ -262,14 +262,12 @@ fun FamilyListScreen(
 @Composable
 private fun FamilyRow(item: FamilyListItemDto, onClick: () -> Unit) {
     val tokens = AppTheme.tokens
-    // 户主档案异常（LEFT JOIN 不中）时 headName 为空：显示「未指定户主」而不是空白，
-    // 一眼就能看出是户的问题，不是这一行没渲染出来
-    val headName = item.headName?.takeIf { it.isNotBlank() } ?: "未指定户主"
-    val subParts = listOfNotNull(
-        item.familyNo?.takeIf { it.isNotBlank() }?.let { "户号 $it" },
-        item.gridName?.takeIf { it.isNotBlank() },
-    )
-    val headStatusLabel = PersonText.statusLabel(item.headStatus)
+    // 「数据 → 文字」的规则全部在 FamilyText 里（有单元测试盯着），这里只决定摆哪几行：
+    // 拿不到值的行整行不渲染，而不是渲染一行占位符把卡片撑高
+    val headName = FamilyText.headName(item.headName)
+    val subLine = FamilyText.listSubLine(item.familyNo, item.gridName)
+    val address = FamilyText.addressLine(item.address)
+    val headStatusPill = FamilyText.headStatusPill(item.headStatus)
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -310,25 +308,25 @@ private fun FamilyRow(item: FamilyListItemDto, onClick: () -> Unit) {
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "${item.memberCount} 人",
+                        FamilyText.memberCountText(item.memberCount),
                         style = MetaTextStyle.tabular(),
                         color = tokens.ink3,
                     )
                 }
-                if (subParts.isNotEmpty()) {
+                if (subLine != null) {
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        subParts.joinToString(" · "),
+                        subLine,
                         style = MetaTextStyle,
                         color = tokens.ink2,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (!item.address.isNullOrBlank()) {
+                if (address != null) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        item.address,
+                        address,
                         style = MetaTextStyle,
                         color = tokens.ink3,
                         maxLines = 1,
@@ -336,9 +334,9 @@ private fun FamilyRow(item: FamilyListItemDto, onClick: () -> Unit) {
                     )
                 }
                 // 整户仍算在册、但户主已迁出/死亡：这是要人去处理的事，标出来
-                if (headStatusLabel != null) {
+                if (headStatusPill != null) {
                     Spacer(Modifier.height(6.dp))
-                    TagPill("户主$headStatusLabel", tokens.amber)
+                    TagPill(headStatusPill, tokens.amber)
                 }
             }
         }

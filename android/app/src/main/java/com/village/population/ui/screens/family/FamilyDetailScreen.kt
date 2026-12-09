@@ -52,6 +52,8 @@ import com.village.population.ui.components.tabular
 import com.village.population.ui.theme.AppShapes
 import com.village.population.ui.theme.AppTheme
 import com.village.population.util.DateText
+import com.village.population.util.FamilyMemberOrder
+import com.village.population.util.FamilyText
 import com.village.population.util.PersonText
 import com.village.population.util.toUserMessage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -132,6 +134,10 @@ fun FamilyDetailScreen(
                     .padding(top = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // 户主置顶由后端 ORDER BY 保证，这里再归一一次：顺序只该有一个来源，
+                // 见 FamilyMemberOrder 的注释
+                val members = FamilyMemberOrder.sortMembers(family.members)
+
                 if (state.fromCache) {
                     OfflineBanner("离线数据（${DateText.describeAge(state.savedAt)}），联网后会自动刷新")
                 }
@@ -163,7 +169,7 @@ fun FamilyDetailScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                family.headName?.takeIf { it.isNotBlank() } ?: "未指定户主",
+                                FamilyText.headName(family.headName),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = tokens.ink,
@@ -172,10 +178,7 @@ fun FamilyDetailScreen(
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                listOfNotNull(
-                                    family.familyNo?.takeIf { it.isNotBlank() }?.let { "户号 $it" },
-                                    family.address?.takeIf { it.isNotBlank() },
-                                ).joinToString(" · ").ifBlank { "—" },
+                                FamilyText.detailSubLine(family.familyNo, family.address),
                                 style = MetaTextStyle,
                                 color = tokens.ink3,
                                 maxLines = 2,
@@ -205,19 +208,19 @@ fun FamilyDetailScreen(
                     InfoRow("家庭编号", family.familyNo)
                     // dissolved=已停用：整户迁走或全户死亡后，这一户不再出现在列表里，
                     // 但只要还有人挂在户上，详情仍然打得开——这时必须说清它不是「在册户」
-                    InfoRow("户状态", if (family.dissolved) "已停用" else "在册")
+                    InfoRow("户状态", FamilyText.statusText(family.dissolved))
                 }
 
-                SectionCard(title = "同户成员 ${family.members.size} 人") {
-                    if (family.members.isEmpty()) {
+                SectionCard(title = FamilyText.memberSectionTitle(members.size)) {
+                    if (members.isEmpty()) {
                         Text(
-                            "这一户没有在册成员",
+                            FamilyText.NO_MEMBER_HINT,
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.ink3,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         )
                     } else {
-                        family.members.forEachIndexed { index, member ->
+                        members.forEachIndexed { index, member ->
                             if (index > 0) {
                                 Box(Modifier.padding(start = 12.dp)) { AppDivider() }
                             }
@@ -245,14 +248,8 @@ fun FamilyDetailScreen(
 private fun MemberRow(member: FamilyMemberDto, onClick: () -> Unit) {
     val tokens = AppTheme.tokens
     val person = member.person
-    val relationLabel = when {
-        member.isHouseholder -> "户主"
-        else -> PersonText.relation(member.relation).ifBlank { "成员" }
-    }
-    val genderAge = listOfNotNull(
-        PersonText.gender(person.gender).takeIf { it.isNotBlank() },
-        DateText.ageOf(person.birthDate)?.let { "${it} 岁" },
-    ).joinToString(" · ")
+    val relationLabel = FamilyText.memberRelationLabel(member.isHouseholder, member.relation)
+    val genderAge = FamilyText.memberGenderAgeText(person.gender, person.birthDate)
     val statusLabel = PersonText.statusLabel(person.status)
 
     Row(
@@ -270,7 +267,7 @@ private fun MemberRow(member: FamilyMemberDto, onClick: () -> Unit) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                person.name.ifBlank { "未命名" },
+                FamilyText.memberNameText(person.name),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = tokens.ink,
