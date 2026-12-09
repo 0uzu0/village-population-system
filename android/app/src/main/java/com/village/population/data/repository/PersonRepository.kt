@@ -117,17 +117,20 @@ class PersonRepository(
      * @param onProgress 已下载条数，用于界面上的进度文案
      */
     suspend fun syncIndex(onProgress: (Int) -> Unit = {}): Int = withContext(Dispatchers.IO) {
-        val all = try {
+        val (all, truncated) = try {
             val bundle = exec.data { api.offlineBundle() }
             onProgress(bundle.persons.size)
-            bundle.persons
+            // 把服务端的「截断」标记一路带下去落进 meta：截断后的包和完整包长得一模一样，
+            // 不记下来，界面就只能显示「共 N 人」，干部会以为全村就这些人
+            bundle.persons to bundle.truncated
         } catch (e: ApiException) {
             if (e.httpStatus != 404 && e.httpStatus != 405) throw e
-            downloadByPages(onProgress)
+            // 翻页兜底一直翻到最后一页，天然不会被截断
+            downloadByPages(onProgress) to false
         }
         // 空包不覆盖已有名单：宁可让用户看到「下载失败、仍用旧包」，也不要手里一份空名单
         if (all.isEmpty()) throw IOException("服务端没有返回任何人员，本地名单保持不变")
-        index.save(all)
+        index.save(all, truncated)
         all.size
     }
 
@@ -159,6 +162,9 @@ class PersonRepository(
 
     /** 本地名单的同步时间；0 = 从未同步 */
     val indexSavedAt: Long get() = index.savedAt
+
+    /** 本地名单是否被服务端截断过（正常永远为 false，见 PersonIndex.truncated） */
+    val indexTruncated: Boolean get() = index.truncated
 
     fun indexIsStale(): Boolean = index.isStale()
 

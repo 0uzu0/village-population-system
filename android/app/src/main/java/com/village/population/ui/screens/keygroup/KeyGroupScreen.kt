@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,7 +42,6 @@ import com.village.population.data.repository.FocusGroupQuery
 import com.village.population.data.repository.MetaRepository
 import com.village.population.data.repository.PersonQuery
 import com.village.population.data.repository.PersonRepository
-import com.village.population.ui.components.AppChip
 import com.village.population.ui.components.AppDivider
 import com.village.population.ui.components.AppTopBar
 import com.village.population.ui.components.EmptyBox
@@ -66,13 +64,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * 重点人群专页。
+ * 重点人群专页的状态。
  *
- * 为什么不再跳「人员列表 + 预置筛选」而要一个独立页面：工作台旧入口
- * （GrowRow）每点一类都要「往 PersonFilterBus 里塞条件 → 跳列表页」，
- * 筛选条件是一次性消费的，看完全体想再看「低保对象」得回工作台重新点。
- * 专页把分类 chips 常驻在列表上方，一类看完横向切换下一类，不用折返；
- * 分类汇总卡直接来自后端 GET /key-groups/quick，人数与工作台同一口径。
+ * 为什么要有独立页面：工作台旧入口每点一类都要「往 PersonFilterBus 里塞条件 →
+ * 跳人员列表」，筛选条件是一次性消费的，而列表页还要为这种一次性条件显示一条
+ * 醒目的待清理提示条。专页直接把「哪一类」变成页面的入参，列表页不必知道重点人群。
+ *
+ * 页面内不再放分类切换：工作台首页已经把全部类别摆成带人数的卡片，进专页再横滑
+ * 一遍等于同一份分类表画两次，还挤掉首屏名单行数。分类由入口决定
+ * （`Routes.keyGroups(group.code)`），想换类回工作台。
  *
  * 下钻条件沿用 [FocusGroupQuery]：年龄类按 minAge/maxAge、身份类按
  * tagCodes（ANY 并集）——这条规则有单元测试盯着（FocusGroupQueryTest），
@@ -103,7 +103,13 @@ data class KeyGroupUiState(
 class KeyGroupViewModel(
     private val repo: PersonRepository,
     private val meta: MetaRepository,
-    /** 工作台带过来的预选分类 code；空则选第一类 */
+    /**
+     * 工作台带过来的目标分类 code。
+     *
+     * 页面内没有分类可点，所以这里**不做「空则选第一类」的兜底**：那会让用户
+     * 明明没要求看任何一类，却看到「低保对象」的名单，还会误以为筛选生效了。
+     * 解析不出来就落到空态，把原因说清楚。
+     */
     private val initialGroup: String?,
 ) : ViewModel() {
 
@@ -137,11 +143,11 @@ class KeyGroupViewModel(
                         savedAt = groups.savedAt,
                     )
                 }
-                // 自动选中：优先工作台点的那类，否则选第一类
+                // 只认工作台点的那一类。找不到就留在空态——不再退化成「选第一类」，
+                // 那等于把用户没要求的人群当成他要看的。
                 if (!bootstrapped) {
                     bootstrapped = true
                     val target = _state.value.groups.firstOrNull { it.code == initialGroup }
-                        ?: _state.value.groups.firstOrNull()
                     if (target != null) selectGroup(target)
                 }
             } catch (e: Exception) {
@@ -158,7 +164,8 @@ class KeyGroupViewModel(
     }
 
     /**
-     * 切换分类。解析不出筛选条件（标签字典缺失）时只提示、不切换——
+     * 选中分类并拉名单（由入口决定，页面内不再有切换入口；重试也走这里）。
+     * 解析不出筛选条件（标签字典缺失）时只提示、不切换——
      * 绝不能退化成「不加筛选的全员名单」，那会把「低保对象 62 人」
      * 点成 1200 人的全村名单（见 FocusGroupQuery 的注释）。
      */
@@ -232,7 +239,13 @@ class KeyGroupViewModel(
 }
 
 /**
- * 重点人群专页：顶部横滚分类 chips + 当前分类下的人员列表。
+ * 重点人群专页：只展示工作台点进来的那一类人群，不再自带分类切换。
+ *
+ * 早期版本在列表上方常驻一排分类 chips，想着一类看完直接横向切下一类。实际用下来
+ * 这排 chips 是多余的：工作台首页已经把全部重点人群类别摆成卡片（带人数），
+ * 干部本来就是「在首页看哪类人多 → 点进去看名单」的动线；进到专页再横滑一遍，
+ * 等于同一份分类表在两处各画一次，还挤掉了首屏能看到的名单行数。
+ * 现在分类由入口决定（`Routes.keyGroups(group.code)`），想换类回工作台。
  *
  * 与人员列表同一套卡片样式与分页写法（见 PersonListScreen.PersonRow /
  * LaunchedEffect(state.list.size) 触发加载更多），保证两处翻页手感一致。
@@ -261,25 +274,16 @@ fun KeyGroupScreen(
                 onRetry = { vm.retryGroups() },
             )
             else -> {
-                // 分类 chips：人数与工作台卡片同一口径（后端 quickGroups 给的 count）
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    items(state.groups, key = { it.code }) { group ->
-                        AppChip(
-                            text = KeyGroupText.chipText(group),
-                            selected = group.code == state.selected?.code,
-                            onClick = { vm.selectGroup(group) },
-                        )
-                    }
-                }
-                state.resolveHint?.let { hint ->
-                    OfflineBanner(text = hint)
-                }
                 val selected = state.selected
                 if (selected == null) {
-                    EmptyBox(message = KeyGroupText.NO_SELECTION)
+                    // 页面里已经没有分类 chips 可点了：这一屏只认工作台点进来的那一类。
+                    // 解析不出目标分类（工作台没传分类、或标签字典还没同步）时，只能把原因
+                    // 说清楚——再显示「请选择上方分类」就是骗人的，上方已经没有分类了。
+                    val hint = state.resolveHint
+                    EmptyBox(
+                        message = hint ?: KeyGroupText.NO_GROUP,
+                        description = if (hint != null) KeyGroupText.RESOLVE_HINT_DESC else null,
+                    )
                 } else if (state.loading && state.list.isEmpty()) {
                     LoadingBox(text = KeyGroupText.loadingText(selected))
                 } else if (state.error != null && state.list.isEmpty()) {

@@ -16,9 +16,19 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class OfflineBundleDto(
-    /** 服务端实际返回的人数（正常情况下 = persons.size，硬顶 5000） */
+    /** 服务端实际返回的人数（正常情况下 = persons.size，硬顶 20000） */
     val total: Int = 0,
     /** 服务端生成时间（ISO8601）。界面用它显示「离线数据截至 …」，而不是手机下载完成的时间 */
     val generatedAt: String? = null,
+    /**
+     * 服务端是否因超出上限而截断了这个包。
+     *
+     * 这个字段存在的唯一理由是：**截断后的包和完整包长得一模一样**。
+     * 早期上限 5000、本村实际约 7600 人，App 只会显示「共 5000 人」，
+     * 干部拿这份名单下村，问到第 5001 个人才发现查不到，却以为是「系统里没有这个人」。
+     * 后端现在超限会置 true，App 必须把它显示出来，而不是当成正常包落盘。
+     * 老版本后端不返回该字段，默认 false（此时沿用「能拿多少是多少」的旧行为）。
+     */
+    val truncated: Boolean = false,
     val persons: List<PersonDto> = emptyList(),
 )

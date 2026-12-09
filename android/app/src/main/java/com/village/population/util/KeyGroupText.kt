@@ -20,8 +20,15 @@ import com.village.population.data.repository.FocusGroupQuery
  */
 object KeyGroupText {
 
-    /** 首屏还没选分类时的提示。不说「请选择」而说「上方」，是因为分类条在滚动区里可能滑走 */
-    const val NO_SELECTION = "请选择上方分类"
+    /**
+     * 进页面却解析不出目标分类时的提示（工作台没带分类，或分类 code 不在字典里）。
+     *
+     * 页面内已经没有分类可切换了，所以不能说「请选择分类」——得说清「从哪来」。
+     */
+    const val NO_GROUP = "没有找到这个重点人群分类"
+
+    /** 与 [drillDownHint] 搭配的第二行：告诉用户唯一能自救的动作 */
+    const val RESOLVE_HINT_DESC = "联网同步一次标签字典后，从工作台重新点进这一类即可"
 
     /** 空列表的第二行。解释「为什么空」，否则空态会被当成加载失败 */
     const val EMPTY_DESCRIPTION = "有符合条件的在册人员后会显示在这里"
@@ -34,8 +41,6 @@ object KeyGroupText {
 
     /** 成员卡上最多展示的标签数，再多会挤掉第二行的证件号 */
     const val MAX_TAGS = 4
-
-    fun chipText(group: QuickGroupDto): String = "${group.label} ${group.count}"
 
     fun loadingText(group: QuickGroupDto): String = "加载${group.label}…"
 

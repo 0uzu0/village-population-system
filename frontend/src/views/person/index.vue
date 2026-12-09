@@ -28,6 +28,32 @@
         <el-select v-model="query.villages" placeholder="村庄" clearable filterable multiple collapse-tags style="width: 160px" @change="doSearch">
           <el-option v-for="v in options.villages" :key="v.name" :label="v.name" :value="v.name" />
         </el-select>
+        <!--
+          标签是村里最常用的找人维度：低保、残疾、独居老人、党员都是标签。
+          以前这些只能在「重点人群」页按标签筛，进了人口档案就只能靠关键词一个个搜，
+          而关键词搜不到「谁有低保」这种身份属性。
+        -->
+        <el-select
+          v-model="query.tagIds"
+          placeholder="人员标签"
+          multiple
+          filterable
+          collapse-tags
+          collapse-tags-tooltip
+          clearable
+          style="width: 200px"
+          @change="onTagsChange"
+        >
+          <el-option v-for="t in personTags" :key="t.id" :label="t.name" :value="t.id" />
+        </el-select>
+        <!--
+          选了 2 个以上标签才需要区分「任一」还是「全部」：单个标签时两种模式结果相同，
+          平时多摆一个下拉只会让人以为还得再选一次。默认「任一」，与后端一致。
+        -->
+        <el-select v-if="query.tagIds.length > 1" v-model="query.tagMode" style="width: 110px" @change="doSearch">
+          <el-option label="任一标签" value="ANY" />
+          <el-option label="全部标签" value="ALL" />
+        </el-select>
         <el-select v-model="query.status" placeholder="状态" clearable style="width: 110px" @change="doSearch">
           <el-option v-for="s in STATUS_OPTIONS" :key="s.value" :label="s.label" :value="s.value" />
         </el-select>
@@ -241,6 +267,8 @@ const {
     gender: '',
     gridId: null as number | null,
     villages: [] as string[],
+    tagIds: [] as number[],
+    tagMode: 'ANY',
     status: '',
     sortBy: '',
     sortOrder: '',
@@ -250,6 +278,11 @@ const {
     { key: 'gender' },
     { key: 'gridId', type: 'number' },
     { key: 'villages', type: 'stringArray' },
+    { key: 'tagIds', type: 'numberArray' },
+    // tagMode 是枚举：地址栏被手工改成别的值时按未设置处理，
+    // 否则非法值会原样发给后端，把一次静默忽略变成 400。
+    // 默认 ANY 不写进 URL，链接保持干净（?tagMode=ANY 属于噪声）。
+    { key: 'tagMode', type: 'string', defaultValue: 'ANY', parse: (raw: string) => (['ANY', 'ALL'].includes(raw) ? raw : undefined) },
     { key: 'status' },
   ],
   extras: { activeOnly: { ref: activeOnly, defaultValue: true } },
@@ -390,9 +423,29 @@ async function load() {
 
 function doSearch() { query.page = 1; load(); }
 
-/** 重置筛选（含「只看在册」开关）并重新查询 */
+/**
+ * 标签选择变化：只剩 0/1 个标签时把「匹配方式」退回任一。
+ *
+ * 否则先选两个、切到「全部标签」，再删到只剩一个，地址栏里还挂着 tagMode=ALL：
+ * 链接看着像多了一层筛选，实际与「任一」完全等价，复制给别人只会让人多问一句。
+ */
+function onTagsChange() {
+  if (query.tagIds.length < 2) query.tagMode = 'ANY';
+  doSearch();
+}
+
+/**
+ * 重置筛选（含「只看在册」开关与标签条件）并重新查询。
+ *
+ * 标签条件再显式清一遍：resetQueryState() 是把 initial() 整体重放回 query，
+ * 而 tagIds 是数组——一旦有人把初始值挪成共享常量，重放写回的就是同一个数组引用，
+ * 用户重置后再改标签会串到上一次的筛选上（useListUrlSync 里专门警告过这个坑）。
+ * 标签决定列表里还剩多少人，宁可多清一次，也不要出现「重置了但还是只剩几个人」。
+ */
 function resetQuery() {
   resetQueryState();
+  query.tagIds = [];
+  query.tagMode = 'ANY';
   load();
 }
 

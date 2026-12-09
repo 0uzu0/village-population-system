@@ -52,6 +52,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.village.population.data.remote.dto.PersonDto
+import com.village.population.data.remote.dto.TagDto
 import com.village.population.data.remote.dto.VillageDto
 import com.village.population.data.repository.PersonQuery
 import com.village.population.data.repository.PersonRepository
@@ -74,6 +75,7 @@ import com.village.population.ui.components.parseHexColor
 import com.village.population.ui.theme.AppShapes
 import com.village.population.ui.theme.AppTheme
 import com.village.population.util.DateText
+import com.village.population.util.PersonTagText
 import com.village.population.util.toUserMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -91,6 +93,13 @@ data class PersonListUiState(
     val fromCache: Boolean = false,
     val savedAt: Long = 0L,
     val villages: List<VillageDto> = emptyList(),
+    /**
+     * 人员标签字典（本机缓存优先）。
+     *
+     * 空着是**正常状态**，不是错误：新装或从没联网的机子上就是空的，
+     * 此时标签筛选 chip 点开是空列表（弹窗里有说明文案），列表本身照常可用。
+     */
+    val tagOptions: List<TagDto> = emptyList(),
     /** 从工作台某个重点人群跳过来时记下来源名称，列表上要显示，见下方说明 */
     val filterLabel: String? = null,
 ) {
@@ -181,12 +190,57 @@ class PersonListViewModel(
 
     /** 只清掉「重点人群」这一路筛选，保留用户自己输的搜索词与村庄 */
     fun clearFocusFilter() {
-        _state.update { it.copy(query = it.query.copy(tagIds = emptyList(), minAge = null, maxAge = null, page = 1), filterLabel = null) }
+        _state.update {
+            it.copy(
+                // tagMode 一起复位：只清 tagIds 会把 ALL 留在 query 里，
+                // 下次再选标签时会莫名其妙变成「全部标签」
+                query = it.query.copy(
+                    tagIds = emptyList(),
+                    tagMode = PersonTagText.MODE_ANY,
+                    minAge = null,
+                    maxAge = null,
+                    page = 1,
+                ),
+                filterLabel = null,
+            )
+        }
+        load()
+    }
+
+    /**
+     * 应用标签筛选（多选）。
+     *
+     * 这里必须**清空 list 与 total**：筛选条件一换，旧列表一条都不作数。
+     * 留着旧列表的话，骨架屏旁边会继续挂着上一个条件的「共 62 人」，
+     * 而实际上这 62 人与新条件毫无关系——数字对不上人，比空着更误导。
+     */
+    fun applyTagFilter(ids: List<Int>, mode: String) {
+        _state.update {
+            it.copy(
+                query = it.query.copy(
+                    tagIds = ids,
+                    // 只认 ALL，其余一律 ANY：与后端 personQuery.ts 的
+                    // `q.tagMode === 'ALL' ? 'ALL' : 'ANY'` 同一口径
+                    tagMode = if (mode == PersonTagText.MODE_ALL) PersonTagText.MODE_ALL else PersonTagText.MODE_ANY,
+                    page = 1,
+                ),
+                list = emptyList(),
+                total = 0,
+            )
+        }
         load()
     }
 
     fun clearFilters() {
-        _state.update { it.copy(query = PersonQuery(), filterLabel = null) }
+        _state.update {
+            // tagIds / tagMode 显式写一遍：PersonQuery() 的默认值恰好就是「空 + ANY」，
+            // 但那是**碰巧**。将来默认值一改（比如默认带个「重点人群」），
+            // 这里就会悄悄把标签筛选留着，而「重置」看上去已经清干净了。
+            it.copy(
+                query = PersonQuery(tagIds = emptyList(), tagMode = PersonTagText.MODE_ANY),
+                filterLabel = null,
+            )
+        }
         load()
     }
 
@@ -194,6 +248,21 @@ class PersonListViewModel(
         viewModelScope.launch {
             runCatching { meta.villages().value }.onSuccess { villages ->
                 _state.update { it.copy(villages = villages) }
+            }
+        }
+    }
+
+    /**
+     * 拉人员标签字典（缓存优先：断网时回落到上次同步的结果）。
+     *
+     * 失败**静默**，不弹错误：标签只是可选的筛选维度，字典没同步过不该拦住查人。
+     * 页面照常列人，只是那枚标签 chip 点开是空的（弹窗里会说明「本机还没有标签字典」）。
+     * 这里若弹错误框，用户会以为整个档案页坏了——而它其实完全能用。
+     */
+    fun loadTags() {
+        viewModelScope.launch {
+            runCatching { meta.personTags().value }.onSuccess { tags ->
+                _state.update { it.copy(tagOptions = tags) }
             }
         }
     }
@@ -314,12 +383,17 @@ fun PersonListScreen(
     var statusPickerOpen by remember { mutableStateOf(false) }
     var genderPickerOpen by remember { mutableStateOf(false) }
     var agePickerOpen by remember { mutableStateOf(false) }
+    // 标签是多选，走自己的弹窗（PersonTagPicker.kt），不复用单选 ChoiceDialog
+    var tagPickerOpen by remember { mutableStateOf(false) }
     // rememberLazyListState 内部是 rememberSaveable：从详情返回时 NavHost 会按
     // 目的地恢复保存态，滚动位置跟着回来。少了它，每次重组都是从第 0 项开始。
     val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         vm.loadVillages()
+        // 标签字典与村庄并行拉：两者都是「筛选行要用」的字典数据，
+        // 串行只会让第二颗 chip 晚一拍才可用
+        vm.loadTags()
         // 消费一次性筛选（工作台跳过来时带的）
         val pending = container.personFilterBus.consume()
         // 带筛选过来必须整体重载（筛选条件变了，旧列表不能留），
@@ -432,6 +506,15 @@ fun PersonListScreen(
                         },
                         selected = state.query.minAge != null || state.query.maxAge != null,
                         onClick = { agePickerOpen = true },
+                        selectedIcon = Icons.Filled.Check,
+                    )
+                    // 人员标签：现场最常用的组合筛选（低保 + 独居 + 残疾）。
+                    // 文案规则全部在 PersonTagText 里（纯函数、有单测）：
+                    // 未选「标签」/ 选 1 个显示标签名 / 选 2 个以上「标签 N 项」
+                    AppChip(
+                        text = PersonTagText.chipText(state.query.tagIds, state.tagOptions),
+                        selected = state.query.tagIds.isNotEmpty(),
+                        onClick = { tagPickerOpen = true },
                         selectedIcon = Icons.Filled.Check,
                     )
                     AppChip(
@@ -601,6 +684,19 @@ fun PersonListScreen(
                     else -> vm.onAgeRange(null, null)
                 }
                 agePickerOpen = false
+            },
+        )
+    }
+
+    if (tagPickerOpen) {
+        PersonTagPickerDialog(
+            options = state.tagOptions,
+            initialIds = state.query.tagIds,
+            initialMode = state.query.tagMode,
+            onDismiss = { tagPickerOpen = false },
+            onConfirm = { ids, mode ->
+                vm.applyTagFilter(ids, mode)
+                tagPickerOpen = false
             },
         )
     }

@@ -55,9 +55,9 @@
 
 - 查人、上门登记、改状态、打标签、拍照留痕、台账速记、待核查处理。
 - **离线可用**：断网时写操作进入本地队列，联网自动重传（幂等键防重复，冲突按字段级 rebase）。
-- **整村离线包**：可一次性下载全村档案到手机，无网也能查人（v2.8.0）。
+- **整村离线包**：可一次性下载全村档案到手机，无网也能查人（v2.8.0）；上限 2 万人，被服务端截断时会在「我的 → 离线数据」明确提示，不会假装包是完整的（v2.8.3）。
 - **家庭模块**：按户浏览、看家庭成员与户主（v2.8.0）。
-- **重点人群专页**：按标签快速下钻到人（v2.8.0）。
+- **重点人群专页**：按标签快速下钻到人（v2.8.0）；专页只显示从工作台进来的那一类，分类切换回工作台（v2.8.3）。
 - **走访记录**：人员详情页把照片、状态变更、标签变更合成一条时间线（v2.8.0）。
 - **更新代理可配置**：APK 下载镜像地址可在「我的」里设置，默认直连 GitHub（v2.8.0）。
 
@@ -193,12 +193,12 @@ bash deploy/scripts/test-backup-guard.sh
 ## 测试
 
 ```bash
-cd backend  && npm test && npm run lint              # 57 个测试文件 / 676 条
-cd frontend && npm test && npm run lint && npm run build   # 5 个测试文件 / 33 条 + 类型检查 + 生产构建
-cd android  && ./gradlew testDebugUnitTest           # 21 个测试文件 / 196 条
+cd backend  && npm test && npm run lint              # 57 个测试文件 / 677 条
+cd frontend && npm test && npm run lint && npm run build   # 6 个测试文件 / 38 条 + 类型检查 + 生产构建
+cd android  && ./gradlew testDebugUnitTest           # 23 个测试类 / 223 条
 ```
 
-安卓端的测试集中在**纯函数**上：`util/` 下的文案映射（`PersonText`、`FamilyText`、`KeyGroupText`）、
+安卓端的测试集中在**纯函数**上：`util/` 下的文案映射（`PersonText`、`FamilyText`、`KeyGroupText`、`PersonTagText`）、
 排序（`FamilyMemberOrder`）、日期与年龄（`DateText`）、身份证解析、离线缓存键名（`JsonCache`）、
 离线队列与冲突重放（`SyncEngine`）。Compose 界面本身没有 UI 测试——所以「布局对不对」只能靠真机看，
 而「文字写没写对」由这些测试守着。

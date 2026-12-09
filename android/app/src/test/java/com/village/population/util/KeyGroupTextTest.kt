@@ -12,10 +12,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 重点人群屏「卡片文案 + 能不能下钻」的测试。
+ * 重点人群屏「文案 + 能不能下钻」的测试。
  *
  * 为什么值得测：这一屏最典型的失败不是崩溃，而是**自相矛盾**——
- * 分类胶囊上写着「独居老人 3」，点进去却是空列表；或者卡片提示「暂无人员」，
+ * 工作台卡片上写着「独居老人 3」，点进去却是空列表；或者卡片提示「暂无人员」，
  * 而页面又写「共 3 人」。根源是数字直接读 `group.count`，下钻却要先把标签名
  * 解析成标签 id（[FocusGroupQuery.build]），本机字典没同步时后者为空。
  *
@@ -68,14 +68,18 @@ class KeyGroupTextTest {
     )
 
     @Test
-    fun `分类胶囊带人数`() {
-        // 胶囊上只有「分类名 数字」，没有「人」字——「人」只出现在表头，别顺手加上去
-        assertEquals("低保对象 62", KeyGroupText.chipText(group(count = 62)))
+    fun `解析不出分类时不能说「请选择分类」`() {
+        // 专页里已经没有分类可点了（分类由工作台入口决定），再提示「请选择上方分类」
+        // 等于让用户去找一个不存在的东西
+        assertEquals("没有找到这个重点人群分类", KeyGroupText.NO_GROUP)
+        assertFalse(KeyGroupText.NO_GROUP.contains("选择"))
     }
 
     @Test
-    fun `还没选分类时的提示`() {
-        assertEquals("请选择上方分类", KeyGroupText.NO_SELECTION)
+    fun `缺字典的空态要给出自救动作`() {
+        // 空态第一行说原因（drillDownHint 带分类名），第二行必须是能做的事
+        assertTrue(KeyGroupText.RESOLVE_HINT_DESC.contains("联网同步"))
+        assertTrue(KeyGroupText.RESOLVE_HINT_DESC.contains("工作台"))
     }
 
     @Test

@@ -5,7 +5,7 @@
  * 断网离线查询。守卫要点：
  * 1. 路由必须声明在 /:id 之前（Express 通配会吞掉 offline-bundle）；
  * 2. 复用列表读侧查询 buildPersonListQuery（口径一致，不另写一套筛选）；
- * 3. 硬顶 5000 条 + 只挂 ACTIVE 标签，防止误用拖全表。
+ * 3. 硬顶 20000 条 + 只挂 ACTIVE 标签，防止误用拖全表；超限必须带 truncated 标记。
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
@@ -39,11 +39,23 @@ describe('离线整村包端点', () => {
     expect(bundle).toContain('buildPersonListQuery(q)');
   });
 
-  it('硬顶 5000 条防误用，且响应带 generatedAt 供 App 展示数据截至时间', () => {
-    // 常量声明在路由之前（body 之外），所以对全文断言，再确认 body 真的用了它
-    expect(src).toContain('BUNDLE_LIMIT = 5000');
-    expect(bundle).toMatch(/LIMIT \$\{BUNDLE_LIMIT\}/);
+  it('硬顶 20000 条防误用，且响应带 generatedAt 供 App 展示数据截至时间', () => {
+    // 常量声明在路由之前（body 之外），所以对全文断言，再确认 body 真的用了它。
+    // 20000 而不是 5000：本村实际约 7600 人，早期 5000 会把整村包静默截断 2600 人。
+    expect(src).toContain('BUNDLE_LIMIT = 20000');
+    expect(bundle).toContain('LIMIT ${BUNDLE_LIMIT + 1}');
     expect(bundle).toContain('generatedAt');
+  });
+
+  it('截断必须可见：多查一条判定 truncated，并切掉多出来的那条', () => {
+    // 没有 truncated 时，截断后的包与完整包在 App 上长得一模一样（都显示「共 N 人」），
+    // 干部无从知道少了谁——这比拿不到包更危险，所以这条必须钉住。
+    expect(bundle).toContain('fetched.length > BUNDLE_LIMIT');
+    expect(bundle).toContain('fetched.slice(0, BUNDLE_LIMIT)');
+    expect(bundle).toContain('truncated');
+    // 切过的数组必须用于后续标签批量查询与行映射，否则会给被切掉的人也查一遍标签
+    expect(bundle).toContain('rows.map((r: any) => r.id)');
+    expect(bundle).toContain('rows.map((r: any) => toPersonVO(');
   });
 
   it('标签与列表同口径：只挂 ACTIVE 标签，批量取避免 N+1', () => {

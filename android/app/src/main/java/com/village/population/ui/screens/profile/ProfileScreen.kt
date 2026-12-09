@@ -91,6 +91,7 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
     var showIndexDialog by remember { mutableStateOf(false) }
     var indexCount by remember { mutableStateOf(container.personRepository.indexCount) }
     var indexSavedAt by remember { mutableStateOf(container.personRepository.indexSavedAt) }
+    var indexTruncated by remember { mutableStateOf(container.personRepository.indexTruncated) }
     var indexSyncing by remember { mutableStateOf(false) }
     var indexProgress by remember { mutableStateOf(0) }
     var showCrashDialog by remember { mutableStateOf(false) }
@@ -106,6 +107,7 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
         // 这两个读的是几百字节的 meta 文件（见 PersonIndex 的说明），不会去解析 5MB 主文件
         indexCount = container.personRepository.indexCount
         indexSavedAt = container.personRepository.indexSavedAt
+        indexTruncated = container.personRepository.indexTruncated
     }
 
     /**
@@ -124,8 +126,15 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
                 .onSuccess { count ->
                     indexCount = count
                     indexSavedAt = container.personRepository.indexSavedAt
+                    indexTruncated = container.personRepository.indexTruncated
                     showIndexDialog = false
-                    message = "离线整村包已更新：$count 人，断网也能查了"
+                    // 截断时必须说「不完整」，不能报一句「已更新：N 人」就完事——
+                    // 那样干部会以为全村就 N 个人，现场搜不到人时根本想不到是包的问题
+                    message = if (indexTruncated) {
+                        "离线整村包已更新：$count 人（已达服务端上限，不是全村全部档案）"
+                    } else {
+                        "离线整村包已更新：$count 人，断网也能查了"
+                    }
                 }
                 .onFailure { message = "离线整村包下载失败：${it.toUserMessage()}" }
             indexSyncing = false
@@ -496,6 +505,16 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppTheme.tokens.ink2,
                     )
+                    if (indexTruncated) {
+                        Spacer(Modifier.height(8.dp))
+                        // 用正文而不是灰字：这是一条会让人误判「查无此人」的信息
+                        Text(
+                            "注意：这份包被服务端截断了，不是全村全部档案（上限 20000 人）。" +
+                                "断网时搜不到的人，可能只是没进包。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppTheme.tokens.amber,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "全量约 7600 人，一个请求打包下发（几 MB 流量），建议在村委会 WiFi 下下载。" +
@@ -560,6 +579,7 @@ fun ProfileScreen(onLoggedOut: () -> Unit) {
                                         container.personIndex.clear()
                                         indexCount = 0
                                         indexSavedAt = 0L
+                                        indexTruncated = false
                                         "已清空本地缓存（未上传的数据保留）"
                                     }.getOrElse { it.toUserMessage() }
                                 }

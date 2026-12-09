@@ -54,6 +54,16 @@ class PersonIndex(private val cache: JsonCache) {
     val savedAt: Long
         get() = meta()?.savedAt ?: 0L
 
+    /**
+     * 这份名单是不是「服务端截断过的」。
+     *
+     * 后端上限 20000（本村约 7600，正常永远碰不到），但一旦碰到，落盘的就是一份
+     * 少了人的名单——界面必须能说清楚，否则「搜不到」会被当成「系统里没有」。
+     * 单独存在 meta 里而不是只在内存里记一个标志：重启后这个事实仍然成立。
+     */
+    val truncated: Boolean
+        get() = meta()?.truncated ?: false
+
     fun isEmpty(): Boolean = size == 0
 
     /** 现在这份名单算不算「该更新了」：超过 24 小时算过期 */
@@ -63,13 +73,14 @@ class PersonIndex(private val cache: JsonCache) {
         return now - at > STALE_MS
     }
 
-    fun save(list: List<PersonDto>) {
+    fun save(list: List<PersonDto>, truncated: Boolean = false) {
         val at = System.currentTimeMillis()
         cache.put(KEY, list)
         // meta 最后写：它是「这份名单可用」的提交标记
-        cache.put(META_KEY, IndexMeta(count = list.size, savedAt = at))
+        val meta = IndexMeta(count = list.size, savedAt = at, truncated = truncated)
+        cache.put(META_KEY, meta)
         memo = list
-        metaMemo = IndexMeta(count = list.size, savedAt = at)
+        metaMemo = meta
     }
 
     fun clear() {
@@ -113,7 +124,12 @@ class PersonIndex(private val cache: JsonCache) {
 
     /** 与主文件分开的小元数据，见类注释 */
     @Serializable
-    private data class IndexMeta(val count: Int = 0, val savedAt: Long = 0L)
+    private data class IndexMeta(
+        val count: Int = 0,
+        val savedAt: Long = 0L,
+        /** 老版本写下的 meta 没有这个字段，默认 false = 当时那份包是完整的 */
+        val truncated: Boolean = false,
+    )
 
     companion object {
         /** 与缓存目录同寿命：退出登录会随 cache.clear() 一起清掉——里面有身份证号 */

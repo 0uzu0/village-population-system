@@ -94,10 +94,16 @@ router.get('/', requirePermission('person:view'), async (req: Request, res: Resp
  * 要来回几十次请求，且中间数据变更会导致页间口径漂移；单请求快照一致，
  * App 缓存也只缓存一个文件。
  *
- * 安全上限：BUNDLE_LIMIT 硬顶 5000 人（真实村居远达不到），防止误用把
- * 全表拖到移动端。响应带 generatedAt，App 据此展示「离线数据截至」。
+ * 安全上限：BUNDLE_LIMIT 硬顶 20000 人，防止误用把全表拖到移动端。
+ * 这个数字不是拍脑袋的：本村实际在册约 7600 人（App 侧翻页兜底路径的注释
+ * 里写着「7600 人按 200/页约 39 个来回」），早期设 5000 时整村包会被**静默截断**
+ * 约 2600 人——App 只会显示「共 5000 人」，干部无从知道少了谁，比拿不到包更危险。
+ * 因此这里留了 2.6 倍余量，并且多查一条来判断是否真的被截断（见下方 truncated）。
+ *
+ * 响应带 generatedAt，App 据此展示「离线数据截至」；带 truncated，App 据此
+ * 明确告诉用户「这份包不完整」，而不是把截断当成全部。
  */
-const BUNDLE_LIMIT = 5000;
+const BUNDLE_LIMIT = 20000;
 router.get('/offline-bundle', requirePermission('person:view'), async (req: Request, res: Response) => {
   // 复用列表 schema 校验筛选参数；page/pageSize 在这里无意义（下方 SQL 自己 LIMIT），
   // 不传即走默认值，buildPersonListQuery 也不消费它们。
@@ -108,16 +114,20 @@ router.get('/offline-bundle', requirePermission('person:view'), async (req: Requ
   const q = listQuerySchema.parse({ ...req.query, activeOnly: req.query.activeOnly ?? 'false' });
   const { whereSql, params } = buildPersonListQuery(q);
 
-  const rows = await query<any>(
+  // 多查一条：拿满 BUNDLE_LIMIT + 1 条就说明库里还有，返回时切掉那条并置 truncated。
+  // 少了这个标记，截断后的包在 App 上看起来和完整包一模一样（都是「共 N 人」）。
+  const fetched = await query<any>(
     `SELECT p.*, g.name AS grid_name, f.family_no AS family_name
      FROM person p
      LEFT JOIN grid g ON g.id = p.grid_id
      LEFT JOIN family f ON f.id = p.family_id
      WHERE ${whereSql}
      ORDER BY p.id ASC
-     LIMIT ${BUNDLE_LIMIT}`,
+     LIMIT ${BUNDLE_LIMIT + 1}`,
     params
   );
+  const truncated = fetched.length > BUNDLE_LIMIT;
+  const rows = truncated ? fetched.slice(0, BUNDLE_LIMIT) : fetched;
 
   // 批量取标签（与列表同口径：只挂 ACTIVE 标签），避免 N+1
   const personIds = rows.map((r: any) => r.id);
@@ -138,7 +148,7 @@ router.get('/offline-bundle', requirePermission('person:view'), async (req: Requ
   }
 
   const persons = rows.map((r: any) => toPersonVO({ ...r, tags: tagMap.get(r.id) || [] }));
-  return ok(res, { total: persons.length, generatedAt: new Date().toISOString(), persons });
+  return ok(res, { total: persons.length, generatedAt: new Date().toISOString(), truncated, persons });
 });
 
 /** 详情（含标签、标签历史、变更历史） */

@@ -92,9 +92,13 @@ object Routes {
 
     fun familyDetail(id: Int) = "$FAMILY_DETAIL_BASE/$id"
 
-    /** groupCode = 分类 code（如 LOW_INCOME_PERSON），空则进页默认选第一类 */
-    fun keyGroups(groupCode: String? = null) =
-        if (groupCode.isNullOrBlank()) KEY_GROUPS else "$KEY_GROUPS?group=$groupCode"
+    /**
+     * groupCode = 分类 code（如 LOW_INCOME_PERSON），由工作台卡片带入。
+     *
+     * 专页里没有分类切换，所以这里给成必填参数：漏传就会进到空态，
+     * 而不是像以前那样悄悄退回第一类、让人以为自己在看别的人群。
+     */
+    fun keyGroups(groupCode: String) = "$KEY_GROUPS?group=$groupCode"
 
     fun capture(personId: Int? = null) =
         if (personId == null) CAPTURE else "$CAPTURE?personId=$personId"
