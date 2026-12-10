@@ -92,6 +92,20 @@ export const excelApi = {
   importSpecial: (formData: FormData) => post('/excel/import-special', formData),
   importTasks: (params: ListParams) => get<PageResult>('/excel/import-tasks', params),
   importErrors: (id: number) => get(`/excel/import-tasks/${id}/errors`),
+  /**
+   * 更新导入（按身份证号匹配已有档案，只改白名单里的手机号/地址/村庄/网格）。
+   *
+   * 为什么拆成 preview + apply 两步：`/excel/import` 是「新增」，身份证已存在就整行失败，
+   * 而现场拿回来的是重新核对过的名单——几千行不可能手改。但「批量覆盖」是危险动作，
+   * 所以先把差异算出来给用户看（preview 不写库，可以反复上传），
+   * 看清「改谁、改哪一格、从什么改成什么」之后再 apply 落库，并留下可撤销的变更记录。
+   */
+  previewImportUpdate: (formData: FormData) => post('/excel/import-update/preview', formData),
+  /** 执行更新：fields 必须是白名单里的键；reason 会记进变更记录，便于事后追责 */
+  applyImportUpdate: (data: ApiPayload) => post('/excel/import-update/apply', data),
+  /** 撤销某次更新（30 天窗口内；期间被手工改过的格子后端会跳过不动） */
+  undoImportUpdate: (id: number) => post(`/excel/import-update/${id}/undo`),
+  importUpdateBatches: (params: ListParams) => get<PageResult>('/excel/import-update/batches', params),
   export: (data: ApiPayload) => post('/excel/export', data),
   /**
    * 导出可选字段。

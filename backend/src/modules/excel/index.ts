@@ -4,6 +4,7 @@ import templateRouter from './template';
 import importPersonRouter from './importPerson';
 import importKeyGroupRouter from './importKeyGroup';
 import importSpecialRouter from './importSpecial';
+import importUpdateRouter from './importUpdate';
 import taskRouter from './tasks';
 import exportRouter from './export';
 
@@ -21,6 +22,7 @@ router.use(templateRouter);
 router.use(importPersonRouter);
 router.use(importKeyGroupRouter);
 router.use(importSpecialRouter);
+router.use(importUpdateRouter);
 router.use(taskRouter);
 router.use(exportRouter);
 

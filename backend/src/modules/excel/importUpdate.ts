@@ -1,0 +1,686 @@
+import { Router, Request, Response } from 'express';
+import { randomBytes } from 'crypto';
+import { z } from 'zod';
+import { query, queryOne, execute, withTransaction } from '../../config/db';
+import { AppError, ok, okPage, fail, PageResult } from '../../utils/response';
+import { writeAudit } from '../../middleware/audit';
+import { requirePermission } from '../../middleware/rbac';
+import { validateIdCard } from '../../utils/idcard';
+import { normalizeRelation } from '../../utils/relation';
+import { STATUS_LABELS } from '../../utils/personStatus';
+import { formatDate } from '../../utils/date';
+import { upload, readRows, safeUnlink, WRITE_CHUNK } from './shared';
+
+/**
+ * 批量「更新导入」：按身份证号匹配已有档案，只改白名单列。
+ *
+ * 与同目录 importPerson.ts 的分工：
+ *   - importPerson 只做**新增**，身份证号已存在就整行失败（禁止覆盖，避免误把
+ *     两个人的档案合成一个）。这条规则本身是对的，但现场核对名单的场景是
+ *     「大部分人都已经在系统里，改的是手机号、地址、村庄、网格」——用新增通道
+ *     几千行会全部失败，用详情页逐条改则不可能完成。
+ *   - 本通道只做**更新**，不新增。文件里系统没有的人会单独报出来（NEW），
+ *     提示用户改走「数据导入」。
+ *
+ * 三步：预检（只读库、可反复上传）→ 执行（写库 + 留痕）→ 30 天内可撤销。
+ *
+ * 几条刻意的保守设计，都是为了避免「批量」把数据改坏：
+ *   1. **空单元格不修改**。名单里某列留空是「这项没核对」而不是「清空」，若把空
+ *      当清空，一次导入就能抹掉几千人的手机号。
+ *   2. **身份字段不一致直接判冲突**，不更新。姓名/性别/出生日期对不上，说明这行
+ *      要么是身份证号打错了，要么是同名不同人，此时改地址只会改到别人身上。
+ *   3. **乐观锁**。预检时记下每行的 row_version，执行时 `WHERE row_version = ?`：
+ *      预检之后有人手工改过这条，这一行就跳过（lock_skipped），不覆盖别人的修改。
+ *   4. **撤销按格 CAS**。撤销时 `WHERE 列 <=> after`，只有这一格仍是本批次写进去
+ *      的值才还原；期间被改过的格子跳过。用 `<=>` 而不是 `=`，否则「本批次把空值
+ *      写成空值」会被误判成没改过。
+ *   5. **家庭编号/与户主关系/人员状态只报差异不写库**：前两个要动 family_member
+ *      关系表（走家庭模块），人员状态有「批量改状态」入口（带撤销），从 Excel
+ *      直接改会绕过这些入口的一致性校验。
+ */
+
+const router = Router();
+
+/** 允许从 Excel 更新的字段。field 是接口字段名，dbColumn 是 person 的列名。 */
+export const UPDATABLE_FIELDS = [
+  { field: 'phone', label: '手机号', column: '手机号', dbColumn: 'phone' },
+  { field: 'phone_backup', label: '备用手机号', column: '备用手机号', dbColumn: 'phone_backup' },
+  { field: 'hukou_address', label: '户籍地址', column: '户籍地址', dbColumn: 'hukou_address' },
+  { field: 'live_address', label: '实际居住地址', column: '实际居住地址', dbColumn: 'live_address' },
+  { field: 'village', label: '所属村庄', column: '所属村庄', dbColumn: 'village' },
+  { field: 'grid_id', label: '所属网格', column: '网格编号', dbColumn: 'grid_id' },
+] as const;
+
+/** 只报差异、不写库的字段（各自的正确入口见文件头注释第 5 条） */
+const REPORT_ONLY_FIELDS = [
+  { field: 'family_id', label: '家庭编号', column: '家庭编号' },
+  { field: 'relation', label: '与户主关系', column: '与户主关系' },
+  { field: 'status', label: '人员状态', column: '人员状态' },
+] as const;
+
+const FIELD_BY_NAME = new Map(UPDATABLE_FIELDS.map((f) => [f.field as string, f]));
+
+/** 预检明细每个分组最多回传多少行（统计数字是全量，明细只回前 N 行） */
+const PREVIEW_PAGE_SIZE = 500;
+/** 撤销窗口：超过这个天数的批次不再允许撤销（再久数据早已被人改过，还原只会添乱） */
+const UNDO_WINDOW_DAYS = 30;
+/** 批次锁的存活上限：进程崩溃时 finally 不会执行，超时的锁视为遗留 */
+const LOCK_TTL_MS = 5 * 60 * 1000;
+
+type Action = 'UPDATE' | 'SAME' | 'CONFLICT' | 'SKIPPED' | 'NEW';
+
+interface FieldDiff {
+  field: string;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+/** 单个字段的落库值与展示值。网格存 id（raw）但要给用户看编号（text）。 */
+interface FieldValue {
+  raw: string | number | null;
+  text: string;
+}
+
+interface PlanRow {
+  rowNo: number;
+  action: Action;
+  personId?: number;
+  personNo?: string;
+  name: string;
+  idCard: string;
+  /** 预检时库里的 row_version，执行时做乐观锁 */
+  rowVersion?: number;
+  reason?: string;
+  /** 可更新字段中「表里有值且与库不同」的项 */
+  changes: FieldDiff[];
+  /** 只报差异、不写库的项 */
+  ignored: FieldDiff[];
+  /** changes 里各字段要写入的值 */
+  target: Record<string, FieldValue>;
+  /** changes 里各字段的原值（写变更记录与撤销快照用） */
+  before: Record<string, FieldValue>;
+}
+
+const normCard = (v: unknown): string => String(v ?? '').replace(/\s/g, '').toUpperCase();
+const normText = (v: unknown): string => String(v ?? '').trim();
+
+const GENDER_BY_TEXT: Record<string, string> = { 男: 'MALE', 女: 'FEMALE', MALE: 'MALE', FEMALE: 'FEMALE' };
+const STATUS_CODE_BY_LABEL = new Map(Object.entries(STATUS_LABELS).map(([code, label]) => [label, code]));
+
+/**
+ * 库里的行（预检比对用）。一次把文件涉及的身份证号全部捞出来，
+ * 避免逐行查询在几千行时变成几千次往返。
+ */
+interface PersonRow {
+  id: number;
+  person_no: string;
+  id_card: string | null;
+  name: string;
+  gender: string;
+  birth_date: string | null;
+  phone: string | null;
+  phone_backup: string | null;
+  hukou_address: string | null;
+  live_address: string | null;
+  village: string | null;
+  grid_id: number | null;
+  grid_no: string | null;
+  family_no: string | null;
+  relation: string | null;
+  status: string;
+  row_version: number;
+}
+
+async function loadPersonsByCards(cards: string[]): Promise<Map<string, PersonRow>> {
+  const map = new Map<string, PersonRow>();
+  for (let i = 0; i < cards.length; i += WRITE_CHUNK) {
+    const chunk = cards.slice(i, i + WRITE_CHUNK);
+    const rows = await query<PersonRow>(
+      `SELECT p.id, p.person_no, p.id_card, p.name, p.gender, p.birth_date, p.phone, p.phone_backup,
+              p.hukou_address, p.live_address, p.village, p.grid_id, p.relation, p.status, p.row_version,
+              g.grid_no, f.family_no
+         FROM person p
+         LEFT JOIN grid g ON g.id = p.grid_id
+         LEFT JOIN family f ON f.id = p.family_id
+        WHERE p.id_card IN (${chunk.map(() => '?').join(', ')})`,
+      chunk
+    );
+    // 身份证号唯一索引保证一人一行；用规范化后的号码做键，兼容库里的 15 位旧号
+    for (const row of rows as any[]) {
+      map.set(normCard(row.id_card ?? ''), row as PersonRow);
+    }
+  }
+  return map;
+}
+
+/**
+ * 判定一行：身份校验 → 网格解析 → 逐字段比差异。
+ * 返回的 PlanRow 同时是预检明细与执行计划的来源（执行时不再读文件，
+ * 上传的临时文件在预检结束就删了）。
+ */
+function judgeRow(
+  row: Record<string, any>,
+  rowNo: number,
+  persons: Map<string, PersonRow>,
+  gridMap: Map<string, number>,
+  seenCards: Map<string, number>
+): PlanRow {
+  const name = normText(row['姓名']);
+  const cardText = normCard(row['身份证号']);
+  const base: PlanRow = { rowNo, action: 'SKIPPED', name, idCard: cardText, changes: [], ignored: [], target: {}, before: {} };
+
+  if (!cardText) {
+    return { ...base, reason: '身份证号为空，无法匹配档案' };
+  }
+  const check = validateIdCard(cardText);
+  if (!check.valid) {
+    return { ...base, reason: `身份证号不合法：${check.message || '格式错误'}` };
+  }
+  const card = check.normalized || cardText;
+  const firstRowNo = seenCards.get(card);
+  if (firstRowNo) {
+    // 同一份文件里出现两次同一人：后一条多半是复制粘贴残留，直接跳过，不猜哪条对
+    return { ...base, idCard: card, reason: `文件中第 ${firstRowNo} 行已出现过同一身份证号` };
+  }
+  seenCards.set(card, rowNo);
+
+  const person = persons.get(card);
+  if (!person) {
+    return { ...base, idCard: card, action: 'NEW', reason: '系统中没有此人，本通道不新增，请用「数据导入」' };
+  }
+
+  // ===== 身份字段：只校验，永不更新 =====
+  if (name && name !== normText(person.name)) {
+    return {
+      ...base,
+      idCard: card,
+      action: 'CONFLICT',
+      personId: person.id,
+      personNo: person.person_no,
+      reason: `姓名不一致：表中「${name}」/ 库中「${person.name}」`,
+    };
+  }
+  const genderText = normText(row['性别']);
+  if (genderText) {
+    const gender = GENDER_BY_TEXT[genderText.toUpperCase()] || GENDER_BY_TEXT[genderText];
+    if (!gender) {
+      return {
+        ...base,
+        idCard: card,
+        action: 'CONFLICT',
+        personId: person.id,
+        personNo: person.person_no,
+        reason: `性别无法识别：「${genderText}」`,
+      };
+    }
+    if (gender !== person.gender) {
+      return {
+        ...base,
+        idCard: card,
+        action: 'CONFLICT',
+        personId: person.id,
+        personNo: person.person_no,
+        reason: `性别不一致：表中「${genderText}」/ 库中「${person.gender === 'MALE' ? '男' : '女'}」`,
+      };
+    }
+  }
+  const birthText = formatDate(row['出生日期']) || normText(row['出生日期']);
+  if (birthText && birthText !== formatDate(person.birth_date)) {
+    return {
+      ...base,
+      idCard: card,
+      action: 'CONFLICT',
+      personId: person.id,
+      personNo: person.person_no,
+      reason: `出生日期不一致：表中「${birthText}」/ 库中「${formatDate(person.birth_date) || '空'}」`,
+    };
+  }
+
+  // ===== 网格编号先解析：解析不到就没法判断其余字段该不该写 =====
+  const gridText = normText(row['网格编号']);
+  let targetGridId: number | null = null;
+  if (gridText) {
+    const found = gridMap.get(gridText);
+    if (found == null) {
+      return {
+        ...base,
+        idCard: card,
+        action: 'CONFLICT',
+        personId: person.id,
+        personNo: person.person_no,
+        reason: `网格编号「${gridText}」在系统中不存在`,
+      };
+    }
+    targetGridId = found;
+  }
+
+  const plan: PlanRow = {
+    ...base,
+    action: 'SAME',
+    idCard: card,
+    personId: person.id,
+    personNo: person.person_no,
+    rowVersion: person.row_version,
+  };
+
+  // ===== 可更新字段：空单元格 = 本次没核对，不改 =====
+  for (const def of UPDATABLE_FIELDS) {
+    const text = normText(row[def.column]);
+    if (!text) continue;
+
+    if (def.field === 'grid_id') {
+      if (targetGridId == null || targetGridId === person.grid_id) continue;
+      plan.changes.push({
+        field: def.field,
+        label: def.label,
+        oldValue: person.grid_no || '（空）',
+        newValue: text,
+      });
+      plan.target[def.field] = { raw: targetGridId, text };
+      plan.before[def.field] = { raw: person.grid_id, text: person.grid_no ?? '' };
+      continue;
+    }
+
+    const oldText = normText((person as any)[def.field]);
+    if (text === oldText) continue;
+    plan.changes.push({ field: def.field, label: def.label, oldValue: oldText || '（空）', newValue: text });
+    plan.target[def.field] = { raw: text, text };
+    plan.before[def.field] = { raw: (person as any)[def.field] ?? null, text: oldText };
+  }
+
+  // ===== 只报差异的字段：让用户知道「这几列我看到了，但请到对应模块改」 =====
+  for (const def of REPORT_ONLY_FIELDS) {
+    const text = normText(row[def.column]);
+    if (!text) continue;
+    if (def.field === 'family_id') {
+      const oldText = normText(person.family_no);
+      if (text !== oldText) {
+        plan.ignored.push({ field: def.field, label: def.label, oldValue: oldText || '（空）', newValue: text });
+      }
+    } else if (def.field === 'relation') {
+      const oldCode = person.relation || '';
+      const newCode = normalizeRelation(text);
+      if (oldCode && oldCode !== newCode) {
+        plan.ignored.push({ field: def.field, label: def.label, oldValue: oldCode, newValue: text });
+      }
+    } else if (def.field === 'status') {
+      const code = STATUS_CODE_BY_LABEL.get(text);
+      if (code && code !== person.status) {
+        plan.ignored.push({
+          field: def.field,
+          label: def.label,
+          oldValue: STATUS_LABELS[person.status] || person.status,
+          newValue: text,
+        });
+      }
+    }
+  }
+
+  if (plan.changes.length) plan.action = 'UPDATE';
+  return plan;
+}
+
+/** 把计划行裁成接口返回的形状（不回传 target/before，前端用不上，白占带宽） */
+function toPreviewRow(plan: PlanRow) {
+  return {
+    rowNo: plan.rowNo,
+    personId: plan.personId ?? null,
+    personNo: plan.personNo ?? '',
+    name: plan.name,
+    idCard: plan.idCard,
+    reason: plan.reason ?? '',
+    changes: plan.changes,
+    ignored: plan.ignored,
+  };
+}
+
+// ===== 批次锁 =====
+
+/**
+ * 占用批次锁。执行与撤销都是「读计划 → 逐行写 → 改状态」的复合动作，
+ * 两个请求同时进来会各读到 PREVIEW，把 row_version 加两次、变更记录写两份，
+ * 而撤销只能还原一次。用主键唯一性做互斥：插得进去的持锁，撞键的退出。
+ */
+async function acquireLock(batchId: number): Promise<string> {
+  const token = randomBytes(12).toString('hex');
+  const existed = await queryOne<any>('SELECT lock_token, acquired_at FROM excel_update_lock WHERE batch_id = ?', [batchId]);
+  if (existed) {
+    const age = Date.now() - new Date(existed.acquired_at).getTime();
+    if (age < LOCK_TTL_MS) {
+      throw new AppError('该批次正在被其它请求处理，请稍后再试', 409, 'BATCH_LOCKED');
+    }
+    // 遗留锁（进程崩溃时 finally 不会执行）：按 acquired_at 判定后抢占
+    await execute('DELETE FROM excel_update_lock WHERE batch_id = ? AND lock_token = ?', [batchId, existed.lock_token]);
+  }
+  await execute('INSERT INTO excel_update_lock (batch_id, lock_token) VALUES (?, ?)', [batchId, token]);
+  return token;
+}
+
+async function releaseLock(batchId: number, token: string): Promise<void> {
+  await execute('DELETE FROM excel_update_lock WHERE batch_id = ? AND lock_token = ?', [batchId, token]);
+}
+
+// ===== 预检 =====
+
+// 单行写法与同目录其它路由保持一致，test/importUpdate.test.ts 按行切分路由体
+router.post('/import-update/preview', requirePermission('excel:import'), upload.single('file'), async (req: Request, res: Response) => {
+    if (!req.file) return fail(res, '请上传 Excel 文件');
+    const batchNo = (req.body.batchNo as string) || `UPD${Date.now()}`;
+
+    const existed = await queryOne<any>('SELECT id FROM excel_update_batch WHERE batch_no = ?', [batchNo]);
+    if (existed) throw new AppError('该批次已预检过，请勿重复上传', 409, 'DUPLICATE_BATCH');
+
+    let rows: Record<string, any>[];
+    try {
+      rows = await readRows(req.file.path);
+    } catch (err) {
+      safeUnlink(req.file.path);
+      throw err;
+    }
+    // 预检计划已把每行的目标值算进 plan_json，临时文件不再需要
+    safeUnlink(req.file.path);
+
+    const gridRows = await query<any>('SELECT grid_no, id FROM grid');
+    const gridMap = new Map<string, number>(gridRows.map((g: any) => [String(g.grid_no), Number(g.id)]));
+
+    // 先把文件里的身份证号归一化去重，再一次性载入库中对应的人
+    const cards: string[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const check = validateIdCard(normCard(row['身份证号']));
+      if (!check.valid) continue;
+      const card = check.normalized || normCard(row['身份证号']);
+      if (seen.has(card)) continue;
+      seen.add(card);
+      cards.push(card);
+    }
+    const persons = await loadPersonsByCards(cards);
+
+    const seenCards = new Map<string, number>();
+    const plan: PlanRow[] = rows.map((row, i) => judgeRow(row, i + 2, persons, gridMap, seenCards));
+
+    const counts = {
+      update: plan.filter((p) => p.action === 'UPDATE').length,
+      same: plan.filter((p) => p.action === 'SAME').length,
+      conflict: plan.filter((p) => p.action === 'CONFLICT').length,
+      skipped: plan.filter((p) => p.action === 'SKIPPED').length,
+      newPerson: plan.filter((p) => p.action === 'NEW').length,
+    };
+
+    const result = await execute(
+      `INSERT INTO excel_update_batch
+         (batch_no, file_name, total_rows, update_count, same_count, conflict_count, skipped_count, new_count, plan_json, status, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREVIEW', ?)`,
+      [
+        batchNo,
+        req.file.originalname,
+        plan.length,
+        counts.update,
+        counts.same,
+        counts.conflict,
+        counts.skipped,
+        counts.newPerson,
+        JSON.stringify(plan),
+        req.user!.id,
+      ]
+    );
+
+    const pick = (action: Action) => plan.filter((p) => p.action === action).map(toPreviewRow);
+
+    return ok(
+      res,
+      {
+        batchId: result.insertId,
+        batchNo,
+        fileName: req.file.originalname,
+        total: plan.length,
+        counts,
+        updateRows: pick('UPDATE').slice(0, PREVIEW_PAGE_SIZE),
+        conflictRows: pick('CONFLICT').slice(0, PREVIEW_PAGE_SIZE),
+        skippedRows: pick('SKIPPED').slice(0, PREVIEW_PAGE_SIZE),
+        newPersonRows: pick('NEW').slice(0, PREVIEW_PAGE_SIZE),
+        truncated: {
+          update: counts.update > PREVIEW_PAGE_SIZE,
+          conflict: counts.conflict > PREVIEW_PAGE_SIZE,
+          skipped: counts.skipped > PREVIEW_PAGE_SIZE,
+          newPerson: counts.newPerson > PREVIEW_PAGE_SIZE,
+        },
+      },
+      `预检完成：可更新 ${counts.update} 条，与库一致 ${counts.same} 条，冲突 ${counts.conflict} 条，跳过 ${counts.skipped} 条，未在系统中 ${counts.newPerson} 条`
+    );
+  }
+);
+
+// ===== 执行 =====
+
+const applySchema = z.object({
+  batchId: z.number().int().positive(),
+  fields: z.array(z.string()).min(1, '至少要选一个要更新的字段'),
+  reason: z.string().max(200).optional(),
+});
+
+router.post('/import-update/apply', requirePermission('excel:import'), async (req: Request, res: Response) => {
+  const body = applySchema.parse(req.body);
+  const invalid = body.fields.filter((f) => !FIELD_BY_NAME.has(f));
+  if (invalid.length) {
+    throw new AppError(`以下字段不允许通过导入更新：${invalid.join('、')}`, 400, 'FIELD_NOT_UPDATABLE');
+  }
+  const fields = Array.from(new Set(body.fields));
+  const userId = req.user!.id;
+
+  const token = await acquireLock(body.batchId);
+  try {
+    const batch = await queryOne<any>('SELECT * FROM excel_update_batch WHERE id = ?', [body.batchId]);
+    if (!batch) throw new AppError('批次不存在', 404, 'BATCH_NOT_FOUND');
+    if (batch.status !== 'PREVIEW') {
+      throw new AppError(`批次状态为「${batch.status}」，只有「待执行」的批次可以执行`, 409, 'BATCH_NOT_PREVIEW');
+    }
+
+    const plan: PlanRow[] = JSON.parse(batch.plan_json || '[]');
+    const targets = plan.filter((p) => p.action === 'UPDATE' && p.personId && p.rowVersion != null);
+    const reasonText = `批量更新导入 ${batch.batch_no}${body.reason ? `：${body.reason}` : ''}`;
+
+    const result = await withTransaction(async (conn) => {
+      let updated = 0;
+      let lockSkipped = 0;
+      const failed: { personId: number; name: string; reason: string }[] = [];
+
+      for (const row of targets) {
+        // 只写「本次勾选的字段」里确实有差异的那些列
+        const writeFields = row.changes.map((c) => c.field).filter((f) => fields.includes(f));
+        if (!writeFields.length) continue;
+        // targets 已过滤掉缺 personId/rowVersion 的行，这里取断言后的值给驱动
+        const personId = row.personId as number;
+        const rowVersion = row.rowVersion as number;
+
+        const sets: string[] = [];
+        const setParams: any[] = [];
+        const beforeJson: Record<string, FieldValue> = {};
+        const afterJson: Record<string, FieldValue> = {};
+        for (const field of writeFields) {
+          // 列名只能来自常量表：请求里的字符串绝不直接拼进 SQL
+          const def = FIELD_BY_NAME.get(field)!;
+          sets.push(`${def.dbColumn} = ?`);
+          setParams.push(row.target[field].raw);
+          beforeJson[field] = row.before[field];
+          afterJson[field] = row.target[field];
+        }
+
+        const [r] = await conn.execute(
+          `UPDATE person SET ${sets.join(', ')}, row_version = row_version + 1, updated_by = ?, updated_at = NOW()
+            WHERE id = ? AND row_version = ?`,
+          [...setParams, userId, personId, rowVersion]
+        );
+        if (((r as any).affectedRows ?? 0) === 0) {
+          // 预检之后有人手工改过这条：不覆盖，交给人工复核
+          lockSkipped++;
+          continue;
+        }
+
+        for (const field of writeFields) {
+          await conn.execute(
+            `INSERT INTO person_change_log (person_id, field_name, old_value, new_value, change_type, reason, operator_id)
+             VALUES (?, ?, ?, ?, 'UPDATE', ?, ?)`,
+            [personId, field, row.before[field].text, row.target[field].text, reasonText, userId]
+          );
+        }
+        await conn.execute(
+          `INSERT INTO excel_update_backup (batch_id, person_id, row_no, fields_json, before_json, after_json)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [body.batchId, personId, row.rowNo, JSON.stringify(writeFields), JSON.stringify(beforeJson), JSON.stringify(afterJson)]
+        );
+        updated++;
+      }
+
+      await conn.execute(
+        `UPDATE excel_update_batch SET status = 'APPLIED', updated_count = ?, lock_skipped = ?, fields_json = ?, applied_at = NOW() WHERE id = ?`,
+        [updated, lockSkipped, JSON.stringify(fields), body.batchId]
+      );
+      return { updated, lockSkipped, failed };
+    });
+
+    await writeAudit({
+      userId,
+      username: req.user!.username,
+      action: 'excel:import-update',
+      request: { batchNo: batch.batch_no, batchId: body.batchId, fields, updated: result.updated, lockSkipped: result.lockSkipped },
+      ip: req.ip,
+    });
+
+    return ok(
+      res,
+      { batchId: body.batchId, ...result },
+      `已更新 ${result.updated} 条${result.lockSkipped ? `，${result.lockSkipped} 条因预检后已被修改而跳过` : ''}`
+    );
+  } catch (err) {
+    // 整批回滚后把状态标成 FAILED，避免它一直挂在「待执行」让人重复点
+    await execute(`UPDATE excel_update_batch SET status = 'FAILED' WHERE id = ? AND status = 'PREVIEW'`, [body.batchId]).catch(
+      () => undefined
+    );
+    throw err;
+  } finally {
+    await releaseLock(body.batchId, token).catch(() => undefined);
+  }
+});
+
+// ===== 撤销 =====
+
+router.post('/import-update/:id/undo', requirePermission('excel:import'), async (req: Request, res: Response) => {
+  const batchId = Number(req.params.id);
+  if (!Number.isInteger(batchId) || batchId <= 0) throw new AppError('批次编号不合法', 400, 'INVALID_BATCH_ID');
+  const userId = req.user!.id;
+
+  const token = await acquireLock(batchId);
+  try {
+    const batch = await queryOne<any>('SELECT * FROM excel_update_batch WHERE id = ?', [batchId]);
+    if (!batch) throw new AppError('批次不存在', 404, 'BATCH_NOT_FOUND');
+    if (batch.status !== 'APPLIED') {
+      throw new AppError(`批次状态为「${batch.status}」，只有已执行的批次可以撤销`, 409, 'BATCH_NOT_APPLIED');
+    }
+    const appliedAt = batch.applied_at ? new Date(batch.applied_at).getTime() : 0;
+    if (!appliedAt || Date.now() - appliedAt > UNDO_WINDOW_DAYS * 24 * 3600 * 1000) {
+      throw new AppError(`只允许撤销 ${UNDO_WINDOW_DAYS} 天内执行的批次`, 409, 'UNDO_WINDOW_EXPIRED');
+    }
+
+    const backups = await query<any>('SELECT * FROM excel_update_backup WHERE batch_id = ? ORDER BY id', [batchId]);
+    const reasonText = `撤销批量更新导入 ${batch.batch_no}`;
+
+    const result = await withTransaction(async (conn) => {
+      let restored = 0;
+      let skipped = 0;
+      for (const bk of backups) {
+        const fields: string[] = JSON.parse(bk.fields_json || '[]');
+        const before = JSON.parse(bk.before_json || '{}') as Record<string, FieldValue>;
+        const after = JSON.parse(bk.after_json || '{}') as Record<string, FieldValue>;
+        let touched = 0;
+
+        for (const field of fields) {
+          // 白名单外的字段一律不碰（plan/backup 是历史数据，可能来自旧版本或被人改过）
+          const def = FIELD_BY_NAME.get(field);
+          if (!def || !before[field] || !after[field]) continue;
+          const [r] = await conn.execute(
+            `UPDATE person SET ${def.dbColumn} = ?, row_version = row_version + 1, updated_by = ?, updated_at = NOW()
+              WHERE id = ? AND ${def.dbColumn} <=> ?`,
+            [before[field].raw, userId, bk.person_id, after[field].raw]
+          );
+          // 这一格在撤销前又被改过：跳过不动，不覆盖别人的修改
+          if (((r as any).affectedRows ?? 0) === 0) continue;
+          await conn.execute(
+            `INSERT INTO person_change_log (person_id, field_name, old_value, new_value, change_type, reason, operator_id)
+             VALUES (?, ?, ?, ?, 'UPDATE', ?, ?)`,
+            [bk.person_id, field, after[field].text, before[field].text, reasonText, userId]
+          );
+          touched++;
+        }
+
+        if (touched) restored++;
+        else skipped++;
+      }
+
+      await conn.execute(`UPDATE excel_update_batch SET status = 'UNDONE', undone_at = NOW() WHERE id = ?`, [batchId]);
+      return { restored, skipped };
+    });
+
+    await writeAudit({
+      userId,
+      username: req.user!.username,
+      action: 'excel:import-update:undo',
+      request: { batchNo: batch.batch_no, batchId, restored: result.restored, skipped: result.skipped },
+      ip: req.ip,
+    });
+
+    return ok(
+      res,
+      { batchId, ...result },
+      `已还原 ${result.restored} 条${result.skipped ? `，${result.skipped} 条因之后被改过而跳过` : ''}`
+    );
+  } finally {
+    await releaseLock(batchId, token).catch(() => undefined);
+  }
+});
+
+// ===== 批次列表 =====
+
+router.get('/import-update/batches', requirePermission('excel:import'), async (req: Request, res: Response) => {
+  const q = z
+    .object({
+      page: z.coerce.number().int().min(1).default(1),
+      pageSize: z.coerce.number().int().min(1).max(100).default(20),
+    })
+    .parse(req.query);
+
+  const totalRow = await queryOne<any>('SELECT COUNT(*) AS cnt FROM excel_update_batch');
+  const rows = await query<any>(
+    `SELECT b.*, u.real_name AS operator_name
+       FROM excel_update_batch b
+       LEFT JOIN sys_user u ON u.id = b.created_by
+      ORDER BY b.created_at DESC
+      LIMIT ? OFFSET ?`,
+    [q.pageSize, (q.page - 1) * q.pageSize]
+  );
+
+  const list = rows.map((r: any) => ({
+    id: r.id,
+    batchNo: r.batch_no,
+    fileName: r.file_name,
+    totalRows: r.total_rows,
+    updateCount: r.update_count,
+    sameCount: r.same_count,
+    conflictCount: r.conflict_count,
+    skippedCount: r.skipped_count,
+    newCount: r.new_count,
+    updatedCount: r.updated_count,
+    lockSkipped: r.lock_skipped,
+    status: r.status,
+    createdAt: r.created_at,
+    appliedAt: r.applied_at,
+    undoneAt: r.undone_at,
+    operatorName: r.operator_name,
+  }));
+
+  const result: PageResult<any> = { list, total: Number(totalRow?.cnt || 0), page: q.page, pageSize: q.pageSize };
+  return okPage(res, result);
+});
+
+export default router;

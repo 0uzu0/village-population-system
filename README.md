@@ -41,6 +41,7 @@
 ### Excel 导入导出
 
 - 模板导入：逐行校验（身份证、日期、必填、枚举值），错误行可下载回改后重传。
+- 更新导入（v2.8.4）：拿同一份模板核对已有名单——按身份证号匹配档案，只更新手机号、备用手机号、户籍地址、实际居住地址、所属村庄、所属网格；先预检（可更新/冲突/跳过/未在系统中），勾选要写的列再执行，30 天内可撤销。
 - 批次记录：每次导入是一个批次，可查导入时间、操作人、成功/失败行数。
 - 按字段与标签圈人导出，导出内容与页面筛选条件一致。
 - 导入导出均写审计日志。
@@ -193,8 +194,8 @@ bash deploy/scripts/test-backup-guard.sh
 ## 测试
 
 ```bash
-cd backend  && npm test && npm run lint              # 57 个测试文件 / 677 条
-cd frontend && npm test && npm run lint && npm run build   # 6 个测试文件 / 38 条 + 类型检查 + 生产构建
+cd backend  && npm test && npm run lint              # 58 个测试文件 / 706 条
+cd frontend && npm test && npm run lint && npm run build   # 7 个测试文件 / 46 条 + 类型检查 + 生产构建
 cd android  && ./gradlew testDebugUnitTest           # 23 个测试类 / 223 条
 ```
 
