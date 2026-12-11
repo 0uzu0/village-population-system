@@ -4,8 +4,14 @@ import { errorHandler } from '../src/middleware/error';
 
 function makeRes(): any {
   const res: any = { statusCode: 200, body: null };
-  res.status = (code: number) => { res.statusCode = code; return res; };
-  res.json = (body: any) => { res.body = body; return res; };
+  res.status = (code: number) => {
+    res.statusCode = code;
+    return res;
+  };
+  res.json = (body: any) => {
+    res.body = body;
+    return res;
+  };
   return res;
 }
 
@@ -36,6 +42,15 @@ describe('统一错误码', () => {
     errorHandler({ code: 'LIMIT_FILE_SIZE' }, makeReq(), res, () => undefined);
     expect(res.statusCode).toBe(400);
     expect(res.body.errorCode).toBe('FILE_TOO_LARGE');
+  });
+
+  it('multer 的其它错误（字段名不对等）是 400，不能算 500', () => {
+    const res = makeRes();
+    const err = Object.assign(new Error('Unexpected field'), { name: 'MulterError', code: 'LIMIT_UNEXPECTED_FILE' });
+    errorHandler(err, makeReq(), res, () => undefined);
+    expect(res.statusCode).toBe(400);
+    expect(res.body.errorCode).toBe('UPLOAD_ERROR');
+    expect(res.body.message).toContain('上传失败');
   });
 
   it('未知错误带 INTERNAL_ERROR 并写日志', () => {

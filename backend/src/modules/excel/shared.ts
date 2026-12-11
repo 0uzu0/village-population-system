@@ -153,8 +153,94 @@ export function kgTagLabels(dict: Map<string, KgTagEntry>): string[] {
   return [...new Set([...dict.values()].map((d) => d.name))];
 }
 
+// ===== 上传文件的真实格式识别 =====
+//
+// 为什么要在进 ExcelJS 之前先认格式：`wb.xlsx.readFile()` 遇到「是合法 zip、
+// 但没有 xl/workbook.xml」的文件**不抛错**，而是返回一个 worksheets 为空的
+// workbook，随后的 `ws.getRow(1)` 直接
+// `TypeError: Cannot read properties of undefined (reading 'getRow')` ——
+// 用户看到「服务器内部错误」，真正的原因（他传的是 .zip / .docx / 网页另存的表格，
+// 只是扩展名叫 .xlsx）一个字都没露出来。先认格式，再决定读不读。
+//
+// 扩展名完全不可信：Excel / WPS / 浏览器 / 微信传文件都可能改名。
+// 判断只看文件头 + zip 中央目录里的条目名（条目名不压缩，直接搜字节就够）。
+
+export type ExcelKind = 'XLSX' | 'XLSB' | 'DOCX' | 'PPTX' | 'ZIP' | 'OLE2' | 'XML' | 'TEXT' | 'EMPTY' | 'UNKNOWN';
+
+export interface ExcelProbe {
+  /** 文件字节数 */
+  size: number;
+  /** 内容真实类型（与扩展名无关） */
+  kind: ExcelKind;
+  /** 给人看的类型名，用于拼报错 */
+  label: string;
+}
+
+/** zip 本地文件头 / OLE2（Excel 97-2003、加密 xlsx）复合文档头 */
+const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04];
+const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
+/** 按内容识别文件真实类型；只读一次，失败时消息里带上大小便于排查 */
+export function probeExcelFile(filePath: string): ExcelProbe {
+  const buf = fs.readFileSync(filePath);
+  const size = buf.length;
+  const startsWith = (magic: number[]): boolean => buf.length >= magic.length && magic.every((b, i) => buf[i] === b);
+
+  if (size === 0) return { size, kind: 'EMPTY', label: '空文件（0 字节）' };
+
+  if (startsWith(OLE2_MAGIC)) {
+    // 老 .xls 与「加了打开密码的 .xlsx」都是这个头，ExcelJS 两种都读不了
+    return { size, kind: 'OLE2', label: 'Excel 97-2003 旧格式（.xls）或已加密的 Excel 文件' };
+  }
+
+  if (!startsWith(ZIP_MAGIC)) {
+    const head = buf
+      .subarray(0, 256)
+      .toString('latin1')
+      .replace(/^\uFEFF/, '')
+      .trimStart();
+    if (!head) return { size, kind: 'EMPTY', label: '空文件' };
+    if (head.startsWith('<'))
+      return { size, kind: 'XML', label: 'XML / 网页表格（.xml、.html，或把网页另存成的 .xls）' };
+    if (/[,\t;]/.test(head)) return { size, kind: 'TEXT', label: '文本表格（CSV / TSV）' };
+    return { size, kind: 'UNKNOWN', label: '无法识别的二进制内容' };
+  }
+
+  // zip 家族：条目名在本地文件头里是明文，直接子串搜索即可判断里面装了什么
+  const raw = buf.toString('latin1');
+  const has = (entry: string): boolean => raw.indexOf(entry) !== -1;
+  if (has('xl/workbook.xml')) return { size, kind: 'XLSX', label: 'Excel 工作簿（.xlsx）' };
+  if (has('xl/workbook.bin')) return { size, kind: 'XLSB', label: 'Excel 二进制工作簿（.xlsb）' };
+  if (has('word/document.xml')) return { size, kind: 'DOCX', label: 'Word 文档（.docx）' };
+  if (has('ppt/presentation.xml')) return { size, kind: 'PPTX', label: 'PowerPoint 演示文稿（.pptx）' };
+  return { size, kind: 'ZIP', label: '普通压缩包（.zip）或空的工作簿' };
+}
+
+/** 把「这个文件读不了」翻译成用户能照着做的下一步 */
+export function explainUnreadableExcel(probe: ExcelProbe): string {
+  const kb = `${Math.max(1, Math.round(probe.size / 1024))}KB`;
+  const rename = '请用 Excel 或 WPS 打开它，「文件 → 另存为」选「Excel 工作簿(*.xlsx)」，再上传另存后的文件。';
+  switch (probe.kind) {
+    case 'EMPTY':
+      return `上传的文件是空的（${kb}，0 字节），多半是下载或传输中断，请重新下载模板后填写。`;
+    case 'OLE2':
+      return `这个文件是 ${probe.label}，本系统只能读 .xlsx。${rename}`;
+    case 'XLSB':
+      return `这个文件是 ${probe.label}，读不了。${rename}`;
+    case 'XML':
+    case 'TEXT':
+      return `这个文件其实是${probe.label}，不是真正的 .xlsx（常见于把网页或系统导出结果直接改了扩展名）。${rename}`;
+    case 'DOCX':
+    case 'PPTX':
+    case 'ZIP':
+      return `上传的不是 Excel 表格：内容是${probe.label}（${kb}），只是扩展名写成了 .xlsx /.xls。请选真正的 .xlsx 文件，可先点上面的「下载模板」。`;
+    default:
+      return `无法识别这个文件的内容（${kb}），扩展名可能是改过的。请上传 Excel 另存的 .xlsx 文件。`;
+  }
+}
+
 /**
- * 读取并解析 Excel 行（只读第一个工作表，跳过表头）。
+ * 读取并解析 Excel 行（只读一张工作表：取第一张有内容的，跳过表头）。
  *
  * 列定位策略：**优先按表头文字匹配**，表头对不上时才退回按列位置取值。
  *
@@ -170,9 +256,35 @@ export async function readRowsByColumns(
   columns: string[],
   requiredColumns?: string[]
 ): Promise<Record<string, any>[]> {
+  // 1. 先认格式：不是 xlsx 直接 400，别让 ExcelJS 抛 TypeError 变成 500
+  const probe = probeExcelFile(filePath);
+  if (probe.kind !== 'XLSX') {
+    throw new AppError(explainUnreadableExcel(probe), 400, 'EXCEL_UNSUPPORTED_FORMAT');
+  }
+
+  // 2. 解析失败（文件损坏、非标准实现写出的 xlsx）也要变成人话
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(filePath);
-  const ws = wb.worksheets[0];
+  try {
+    await wb.xlsx.readFile(filePath);
+  } catch (err) {
+    throw new AppError(
+      `这个 Excel 文件解析失败（${(err as Error).message}）。请用 Excel 或 WPS 打开、` +
+        `「另存为」成新的 .xlsx 后重新上传。`,
+      400,
+      'EXCEL_PARSE_FAILED'
+    );
+  }
+
+  // 3. 取工作表：优先「有数据的第一个」，避免第一张是空白的说明页时读成空表
+  const ws = wb.worksheets.find((sheet) => sheet.actualRowCount > 0) ?? wb.worksheets[0];
+  if (!ws) {
+    // 正常 xlsx 至少有一个工作表；走到这里说明工作簿里只有图表页之类
+    throw new AppError(
+      '这个工作簿里没有可读的工作表（可能只有图表页）。请在 Excel 里新建一个工作表，' + '按模板填好后再上传。',
+      400,
+      'EXCEL_NO_SHEET'
+    );
+  }
   const rows: Record<string, any>[] = [];
 
   // 读表头，建立「表头文字 → 列号」映射（容忍空格与全角空格）
