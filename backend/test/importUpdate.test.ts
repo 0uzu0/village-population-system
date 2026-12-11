@@ -13,29 +13,38 @@
  * 4. 撤销必须用 `<=>` 比较旧值，否则「把空改成空」会被误判成没改过；
  * 5. 执行与撤销都要写 person_change_log，否则事后查不出是谁改的。
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
+import os from 'os';
 import fs from 'fs';
 import path from 'path';
+import type ExcelJS from 'exceljs';
 
 const ROOT = path.resolve(__dirname, '../..');
 const FILE = path.join(ROOT, 'backend/src/modules/excel/importUpdate.ts');
 const src = fs.readFileSync(FILE, 'utf8');
 const indexSrc = fs.readFileSync(path.join(ROOT, 'backend/src/modules/excel/index.ts'), 'utf8');
 
-/** 抽出路由处理体（从路由声明到下一个 router. 声明），避免匹配到别的段落 */
-function routeBody(routeLine: string): string {
-  const start = src.indexOf(routeLine);
-  expect(start, `找不到路由 ${routeLine}`).toBeGreaterThan(-1);
+/**
+ * 抽出路由处理体（从路由声明到下一个 router. 声明），避免匹配到别的段落。
+ * 参数是**带引号的路径字面量**：prettier 会把长路由拆成多行（router.post( 换行 '/path',），
+ * 直接按 `router.post('/path'` 找会找不到，所以先定位路径、再回退到它前面的 router.。
+ */
+function routeBody(routePath: string): string {
+  expect(routePath.startsWith("'"), '路径要传带引号的字面量').toBe(true);
+  const start = src.indexOf(routePath);
+  expect(start, `找不到路由 ${routePath}`).toBeGreaterThan(-1);
+  const declStart = src.lastIndexOf('router.', start);
   const next = src.indexOf('\nrouter.', start + 1);
-  return src.slice(start, next === -1 ? src.length : next);
+  return src.slice(declStart, next === -1 ? src.length : next);
 }
 
 describe('更新导入：路由与权限', () => {
   const routes = [
-    "router.post('/import-update/preview'",
-    "router.post('/import-update/apply'",
-    "router.post('/import-update/:id/undo'",
-    "router.get('/import-update/batches'",
+    "'/import-update/preview'",
+    "'/import-update/apply'",
+    "'/import-update/:id/undo'",
+    "'/import-update/batches/:id/export'",
+    "'/import-update/batches'",
   ];
 
   it.each(routes)('%s 存在且要求 excel:import 权限', (line) => {
@@ -49,7 +58,7 @@ describe('更新导入：路由与权限', () => {
   });
 
   it('预检结束后删除上传的临时文件（预检计划已落库，文件不再需要）', () => {
-    expect(routeBody("router.post('/import-update/preview'")).toContain('safeUnlink(req.file.path)');
+    expect(routeBody("'/import-update/preview'")).toContain('safeUnlink(req.file.path)');
   });
 });
 
@@ -70,7 +79,7 @@ describe('更新导入：字段白名单', () => {
   });
 
   it('执行时再校验一次字段白名单（前端传什么都不能越界）', () => {
-    const apply = routeBody("router.post('/import-update/apply'");
+    const apply = routeBody("'/import-update/apply'");
     expect(apply).toContain('FIELD_BY_NAME.has(f)');
     expect(apply).toContain('FIELD_NOT_UPDATABLE');
   });
@@ -83,7 +92,7 @@ describe('更新导入：字段白名单', () => {
 });
 
 describe('更新导入：执行', () => {
-  const apply = routeBody("router.post('/import-update/apply'");
+  const apply = routeBody("'/import-update/apply'");
 
   it('带乐观锁，不会无条件覆盖预检之后的手工修改', () => {
     expect(apply).toContain('row_version = row_version + 1');
@@ -116,7 +125,7 @@ describe('更新导入：执行', () => {
 });
 
 describe('更新导入：撤销', () => {
-  const undo = routeBody("router.post('/import-update/:id/undo'");
+  const undo = routeBody("'/import-update/:id/undo'");
 
   it('只允许撤销已执行且在 30 天窗口内的批次', () => {
     expect(undo).toContain("batch.status !== 'APPLIED'");
@@ -193,5 +202,144 @@ describe('更新导入：迁移', () => {
     const migrate = fs.readFileSync(path.join(ROOT, 'backend/src/db/migrate.ts'), 'utf8');
     expect(migrate).toContain('readdirSync(MIGRATIONS_DIR)');
     expect(migrate).toContain('/^V\\d+__.+\\.sql$/');
+  });
+});
+
+/**
+ * 更新导入的「读表 / 模板 / 导出」（v2.8.7）。
+ *
+ * 现场原话：「有冲突，跳过，未在系统中提供 excel 图表供我下载重新导入」。
+ * 冲突行只出现在网页上，几十上百条既看不完也改不完，于是补两件事：
+ * 1. 更新导入自己的列集（9 列），不再强迫用户按 14 列人员模板填；
+ * 2. 把预检结果导成 Excel（原表 + 行号/判定/原因），改完整份回传。
+ * 这里守的是「导出能被自己读回去」——模板列集与读表列集必须是同一份常量。
+ */
+describe('更新导入：列集、模板与导出', () => {
+  const sharedSrc = fs.readFileSync(path.join(ROOT, 'backend/src/modules/excel/shared.ts'), 'utf8');
+  const templateSrc = fs.readFileSync(path.join(ROOT, 'backend/src/modules/excel/template.ts'), 'utf8');
+  const previewBody = routeBody("'/import-update/preview'");
+  const exportBody = routeBody("'/import-update/batches/:id/export'");
+
+  it('更新列集是 9 列：身份三列 + 6 个可更新字段', () => {
+    const block = sharedSrc.slice(
+      sharedSrc.indexOf('export const UPDATE_IMPORT_COLUMNS'),
+      sharedSrc.indexOf('export const UPDATE_REQUIRED_COLUMNS')
+    );
+    for (const col of [
+      '姓名',
+      '身份证号',
+      '性别',
+      '手机号',
+      '备用手机号',
+      '户籍地址',
+      '实际居住地址',
+      '所属村庄',
+      '网格编号',
+    ]) {
+      expect(block, `列集缺 ${col}`).toContain(`'${col}'`);
+    }
+    expect(sharedSrc).toContain("export const UPDATE_REQUIRED_COLUMNS = ['姓名', '身份证号']");
+  });
+
+  it('预检按更新列集读表（不再套用 14 列人员模板）', () => {
+    expect(previewBody).toContain('readRowsByColumns(req.file.path, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS)');
+    expect(previewBody).not.toContain('readRows(req.file.path)');
+  });
+
+  it('模板下载端点用的是同一份列集', () => {
+    expect(templateSrc).toContain("router.get('/template/update'");
+    expect(templateSrc).toContain('UPDATE_IMPORT_COLUMNS.map((c)');
+  });
+
+  it('导出走 plan_json，不重读已删除的临时文件', () => {
+    expect(exportBody).toContain('plan_json');
+    expect(exportBody).not.toContain('req.file');
+  });
+
+  it('导出带判定/原因附注，且身份证列按文本格式写', () => {
+    // 工作簿构造已抽成纯函数 buildUpdatePreviewWorkbook，断言落在它身上（往返测试见文末）
+    for (const col of ['行号', '判定', '原因']) expect(src).toContain(`header: '${col}'`);
+    expect(src).toContain("getColumn('身份证号').numFmt = '@'");
+    expect(exportBody).toContain('buildUpdatePreviewWorkbook(plan)');
+    expect(exportBody).toContain('filename*=UTF-8');
+  });
+
+  it('预检时为每行留下原始值，改完回传不用重填', () => {
+    expect(src).toContain('raw?: Record<string, string>');
+    expect(src).toContain('raw: pickRaw(row)');
+    expect(src).toContain('UPDATE_IMPORT_COLUMNS.map((c) => [c, normText(row[c])])');
+  });
+});
+
+/**
+ * 导出能被自己读回（往返测试）。
+ *
+ * 只用静态扫描守不住「导出的表长得对」：列顺序、附注列、身份证文本格式任一处错了，
+ * 用户拿到文件改完传回来还是失败。这里直接构造工作簿 → 写临时文件 → 用同一条读表
+ * 通道读回，断言值与列名都对得上。
+ */
+describe('更新导入：模板与导出结果的往返', () => {
+  const tmp = path.join(os.tmpdir(), `upd_roundtrip_${process.pid}`);
+
+  async function writeTemp(wb: ExcelJS.Workbook, name: string): Promise<string> {
+    const file = path.join(tmp, name);
+    fs.mkdirSync(tmp, { recursive: true });
+    fs.writeFileSync(file, Buffer.from((await wb.xlsx.writeBuffer()) as ArrayBuffer));
+    return file;
+  }
+
+  afterAll(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('模板按更新列集读回：示例行原样落地，附注表不影响解析', async () => {
+    const { buildUpdateTemplateWorkbook } = await import('../src/modules/excel/template');
+    const { readRowsByColumns, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS } =
+      await import('../src/modules/excel/shared');
+    const file = await writeTemp(buildUpdateTemplateWorkbook(), 'template.xlsx');
+    const rows = await readRowsByColumns(file, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]['姓名']).toBe('张三');
+    expect(rows[0]['身份证号']).toBe('320102199001011234');
+    expect(rows[0]['所属村庄']).toBe('幸福村');
+    expect(rows[0]['网格编号']).toBe('G001');
+  });
+
+  it('导出的预检结果读回来只剩更新列集，判定/原因/行号被忽略', async () => {
+    const { buildUpdatePreviewWorkbook } = await import('../src/modules/excel/importUpdate');
+    const { readRowsByColumns, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS } =
+      await import('../src/modules/excel/shared');
+    const plan = [
+      {
+        rowNo: 3,
+        action: 'UPDATE',
+        name: '张三',
+        idCard: '320102199001011234',
+        changes: [],
+        ignored: [],
+        target: {},
+        before: {},
+        raw: { 姓名: '张三', 身份证号: '320102199001011234', 手机号: '13800000001', 所属村庄: '幸福村' },
+      },
+      {
+        rowNo: 9,
+        action: 'CONFLICT',
+        name: '李四',
+        idCard: '320102197508084321',
+        reason: '手机号格式不对',
+        changes: [],
+        ignored: [],
+        target: {},
+        before: {},
+        raw: { 姓名: '李四', 身份证号: '320102197508084321' },
+      },
+    ] as any;
+    const file = await writeTemp(buildUpdatePreviewWorkbook(plan), 'preview.xlsx');
+    const rows = await readRowsByColumns(file, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]['手机号']).toBe('13800000001');
+    expect(rows[1]['姓名']).toBe('李四');
+    expect(Object.keys(rows[0])).not.toContain('判定');
+    expect(Object.keys(rows[0])).not.toContain('原因');
   });
 });

@@ -228,7 +228,7 @@
 
             <!-- 第 1 步：上传。预检不写库，所以可以反复换文件重来 -->
             <div class="import-actions">
-              <el-button v-if="auth.hasPermission('excel:import')" @click="downloadTemplate">
+              <el-button v-if="auth.hasPermission('excel:import')" @click="downloadUpdateTemplate">
                 <el-icon><Download /></el-icon>下载模板
               </el-button>
               <el-upload
@@ -250,10 +250,11 @@
 
             <el-alert type="info" :closable="false" style="margin-top: 16px">
               <div class="rule-list">
-                <div>1. 模板就是「数据导入」用的那份 14 列模板，按<b>身份证号</b>匹配已有档案，不必为了更新单独填一张表。</div>
+                <div>1. 模板是「更新导入」专用的 9 列版（姓名、身份证号、性别 + 6 个可更新字段）；「数据导入」那份 14 列模板也照样能读，多出来的列会被忽略。</div>
                 <div>2. 只改下面勾选的那几个字段；姓名、身份证号、家庭编号等关键信息不在这里改——改了就再也对不上人。</div>
                 <div>3. <b>系统里没有的人不会在这里新增</b>，预检会把它们单独列出来，请改用「数据导入」新增。</div>
                 <div>4. 预检只算差异、不写库；点「确认更新」才落库，并写入变更记录，30 天内可在下方批次列表里撤销。</div>
+                <div>5. 有冲突/跳过的行不用在网页上照着手改：点「导出预检结果」，Excel 里带「判定」「原因」两列，改完整份重新上传即可。</div>
               </div>
             </el-alert>
 
@@ -283,6 +284,14 @@
                 <el-radio-button value="skipped">跳过</el-radio-button>
                 <el-radio-button value="newPerson">未在系统中</el-radio-button>
               </el-radio-group>
+
+              <!-- 冲突/跳过几百条时网页上看不完也改不完：导成 Excel 改完整份回传 -->
+              <div class="upd-export-bar">
+                <el-button size="small" :loading="exportingBatchId === previewData.batchId" @click="exportBatch(previewData)">
+                  <el-icon><Download /></el-icon>导出预检结果（Excel）
+                </el-button>
+                <span class="upd-file-hint">含「行号 / 判定 / 原因」三列，重新上传时自动忽略；改完整份再预检即可</span>
+              </div>
 
               <!-- 将更新：把 changes 逐格摊开成「字段：旧 → 新」，ignored 单独灰字说明为什么不改 -->
               <el-table v-if="updRowGroup === 'update'" :data="previewData.updateRows" size="small" max-height="460">
@@ -403,8 +412,11 @@
             </el-table-column>
             <el-table-column prop="operatorName" label="操作人" width="100" />
             <el-table-column prop="createdAt" label="预检时间" width="170" />
-            <el-table-column label="操作" width="150" fixed="right">
+            <el-table-column label="操作" width="200" fixed="right">
               <template #default="{ row }">
+                <el-button link type="primary" size="small" :loading="exportingBatchId === row.id" @click="exportBatch(row)">
+                  导出结果
+                </el-button>
                 <el-button
                   v-if="canUndoUpdate(row)"
                   link
@@ -729,6 +741,28 @@ async function downloadTemplate() {
   await saveBlobAsDownload(res.data, 'population_import_template.xlsx');
 }
 
+/** 更新导入专用模板（9 列）：只摆出能从这条通道改的字段，免得误以为家庭编号也能改 */
+async function downloadUpdateTemplate() {
+  const res: any = await excelApi.updateTemplate();
+  await saveBlobAsDownload(res.data, 'update_import_template.xlsx');
+}
+
+/**
+ * 导出预检结果：用户填过的值 + 「行号 / 判定 / 原因」附注，改完整份重新上传。
+ * 为什么要有：冲突/跳过在网页上只能逐条看，几十上百条没法照着改再回传。
+ */
+async function exportBatch(row: any) {
+  const id = row.batchId ?? row.id;
+  if (!id) return;
+  exportingBatchId.value = id;
+  try {
+    const res: any = await excelApi.exportImportUpdate(id);
+    await saveBlobAsDownload(res.data, `update_preview_${row.batchNo || id}.xlsx`);
+  } finally {
+    exportingBatchId.value = null;
+  }
+}
+
 async function loadTasks() {
   loading.value = true;
   try {
@@ -865,6 +899,8 @@ const updForm = reactive({ fields: Object.keys(UPDATE_FIELDS), reason: '' });
 const updBatches = ref<any[]>([]);
 const updBatchesLoading = ref(false);
 const undoingId = ref<number | null>(null);
+/** 正在导出的批次 id（预检结果与批次列表共用一份状态） */
+const exportingBatchId = ref<number | null>(null);
 const updBatchPage = reactive({ page: 1, pageSize: 10, total: 0 });
 
 /** 撤销窗口与后端一致（30 天）；超过就只留记录、不给按钮，免得点了必然失败 */
@@ -1106,6 +1142,8 @@ onMounted(() => {
 .upd-card.is-bad .num { color: var(--color-danger); }
 .upd-card.is-muted .num { color: var(--color-text-secondary); }
 .upd-group-switch { margin-bottom: 10px; }
+/* 预检结果导出：按钮与说明同一行，说明只占一行、不抢视觉重量 */
+.upd-export-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
 /* 差异逐格：旧值灰、新值绿，一眼看出改了什么 */
 .upd-diff { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; line-height: 1.9; }
 .upd-diff-label { min-width: 74px; color: var(--color-text-regular); }

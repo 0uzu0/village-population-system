@@ -106,6 +106,11 @@ export const excelApi = {
   /** 撤销某次更新（30 天窗口内；期间被手工改过的格子后端会跳过不动） */
   undoImportUpdate: (id: number) => post(`/excel/import-update/${id}/undo`),
   importUpdateBatches: (params: ListParams) => get<PageResult>('/excel/import-update/batches', params),
+  /** 更新导入专用模板（身份两列 + 6 个可更新字段，9 列；14 列旧模板照样能读） */
+  updateTemplate: () => request.get('/excel/template/update', { responseType: 'blob' }),
+  /** 把某次预检的结果导成 Excel：原表 + 「行号/判定/原因」附注，改完可整份重新上传 */
+  exportImportUpdate: (id: number) =>
+    request.get(`/excel/import-update/batches/${id}/export`, { responseType: 'blob' }),
   export: (data: ApiPayload) => post('/excel/export', data),
   /**
    * 导出可选字段。

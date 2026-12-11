@@ -9,7 +9,15 @@ import { validateIdCard } from '../../utils/idcard';
 import { normalizeRelation } from '../../utils/relation';
 import { STATUS_LABELS } from '../../utils/personStatus';
 import { formatDate } from '../../utils/date';
-import { upload, readRows, safeUnlink, WRITE_CHUNK } from './shared';
+import ExcelJS from 'exceljs';
+import {
+  upload,
+  readRowsByColumns,
+  UPDATE_IMPORT_COLUMNS,
+  UPDATE_REQUIRED_COLUMNS,
+  safeUnlink,
+  WRITE_CHUNK,
+} from './shared';
 
 /**
  * 批量「更新导入」：按身份证号匹配已有档案，只改白名单列。
@@ -89,6 +97,8 @@ interface PlanRow {
   personNo?: string;
   name: string;
   idCard: string;
+  /** 用户文件里这一行的原始文本（列名 → 值），导出预检结果时原样带回，省得重填 */
+  raw?: Record<string, string>;
   /** 预检时库里的 row_version，执行时做乐观锁 */
   rowVersion?: number;
   reason?: string;
@@ -102,8 +112,15 @@ interface PlanRow {
   before: Record<string, FieldValue>;
 }
 
-const normCard = (v: unknown): string => String(v ?? '').replace(/\s/g, '').toUpperCase();
+const normCard = (v: unknown): string =>
+  String(v ?? '')
+    .replace(/\s/g, '')
+    .toUpperCase();
 const normText = (v: unknown): string => String(v ?? '').trim();
+
+/** 这一行在更新列集里的原始文本：导出的结果是「用户填过的表 + 判定列」，改完可直接再传 */
+const pickRaw = (row: Record<string, any>): Record<string, string> =>
+  Object.fromEntries(UPDATE_IMPORT_COLUMNS.map((c) => [c, normText(row[c])]));
 
 const GENDER_BY_TEXT: Record<string, string> = { 男: 'MALE', 女: 'FEMALE', MALE: 'MALE', FEMALE: 'FEMALE' };
 const STATUS_CODE_BY_LABEL = new Map(Object.entries(STATUS_LABELS).map(([code, label]) => [label, code]));
@@ -168,7 +185,17 @@ function judgeRow(
 ): PlanRow {
   const name = normText(row['姓名']);
   const cardText = normCard(row['身份证号']);
-  const base: PlanRow = { rowNo, action: 'SKIPPED', name, idCard: cardText, changes: [], ignored: [], target: {}, before: {} };
+  const base: PlanRow = {
+    rowNo,
+    action: 'SKIPPED',
+    name,
+    idCard: cardText,
+    raw: pickRaw(row),
+    changes: [],
+    ignored: [],
+    target: {},
+    before: {},
+  };
 
   if (!cardText) {
     return { ...base, reason: '身份证号为空，无法匹配档案' };
@@ -344,7 +371,9 @@ function toPreviewRow(plan: PlanRow) {
  */
 async function acquireLock(batchId: number): Promise<string> {
   const token = randomBytes(12).toString('hex');
-  const existed = await queryOne<any>('SELECT lock_token, acquired_at FROM excel_update_lock WHERE batch_id = ?', [batchId]);
+  const existed = await queryOne<any>('SELECT lock_token, acquired_at FROM excel_update_lock WHERE batch_id = ?', [
+    batchId,
+  ]);
   if (existed) {
     const age = Date.now() - new Date(existed.acquired_at).getTime();
     if (age < LOCK_TTL_MS) {
@@ -364,7 +393,11 @@ async function releaseLock(batchId: number, token: string): Promise<void> {
 // ===== 预检 =====
 
 // 单行写法与同目录其它路由保持一致，test/importUpdate.test.ts 按行切分路由体
-router.post('/import-update/preview', requirePermission('excel:import'), upload.single('file'), async (req: Request, res: Response) => {
+router.post(
+  '/import-update/preview',
+  requirePermission('excel:import'),
+  upload.single('file'),
+  async (req: Request, res: Response) => {
     if (!req.file) return fail(res, '请上传 Excel 文件');
     const batchNo = (req.body.batchNo as string) || `UPD${Date.now()}`;
 
@@ -373,7 +406,7 @@ router.post('/import-update/preview', requirePermission('excel:import'), upload.
 
     let rows: Record<string, any>[];
     try {
-      rows = await readRows(req.file.path);
+      rows = await readRowsByColumns(req.file.path, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS);
     } catch (err) {
       safeUnlink(req.file.path);
       throw err;
@@ -528,7 +561,14 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
         await conn.execute(
           `INSERT INTO excel_update_backup (batch_id, person_id, row_no, fields_json, before_json, after_json)
            VALUES (?, ?, ?, ?, ?, ?)`,
-          [body.batchId, personId, row.rowNo, JSON.stringify(writeFields), JSON.stringify(beforeJson), JSON.stringify(afterJson)]
+          [
+            body.batchId,
+            personId,
+            row.rowNo,
+            JSON.stringify(writeFields),
+            JSON.stringify(beforeJson),
+            JSON.stringify(afterJson),
+          ]
         );
         updated++;
       }
@@ -544,7 +584,13 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
       userId,
       username: req.user!.username,
       action: 'excel:import-update',
-      request: { batchNo: batch.batch_no, batchId: body.batchId, fields, updated: result.updated, lockSkipped: result.lockSkipped },
+      request: {
+        batchNo: batch.batch_no,
+        batchId: body.batchId,
+        fields,
+        updated: result.updated,
+        lockSkipped: result.lockSkipped,
+      },
       ip: req.ip,
     });
 
@@ -555,9 +601,9 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
     );
   } catch (err) {
     // 整批回滚后把状态标成 FAILED，避免它一直挂在「待执行」让人重复点
-    await execute(`UPDATE excel_update_batch SET status = 'FAILED' WHERE id = ? AND status = 'PREVIEW'`, [body.batchId]).catch(
-      () => undefined
-    );
+    await execute(`UPDATE excel_update_batch SET status = 'FAILED' WHERE id = ? AND status = 'PREVIEW'`, [
+      body.batchId,
+    ]).catch(() => undefined);
     throw err;
   } finally {
     await releaseLock(body.batchId, token).catch(() => undefined);
@@ -639,6 +685,117 @@ router.post('/import-update/:id/undo', requirePermission('excel:import'), async 
     await releaseLock(batchId, token).catch(() => undefined);
   }
 });
+
+// ===== 导出预检结果 =====
+//
+// 现场反馈（用户原话）：「有冲突，跳过，未在系统中提供 excel 图表供我下载重新导入」。
+// 冲突行的信息只在网页上，几十上百条根本没法照着网页手改再上传。
+// 这里把预检结果原样导成 Excel：用户填过的值 + 「行号 / 判定 / 原因」三列附注，
+// 改完直接整份重新上传——附注三列不在更新列集里，读表时会被忽略。
+
+const ACTION_LABELS: Record<Action, string> = {
+  UPDATE: '可更新',
+  SAME: '与库一致',
+  CONFLICT: '冲突（未更新）',
+  SKIPPED: '跳过（未更新）',
+  NEW: '未在系统中',
+};
+
+/** 取这一行的原始值；升级后才有 raw，老批次退回用落库计划里的值 */
+function rawOf(p: PlanRow): Record<string, string> {
+  if (p.raw) return p.raw;
+  const out: Record<string, string> = { 姓名: p.name, 身份证号: p.idCard };
+  for (const def of UPDATABLE_FIELDS) {
+    out[def.column] = p.target[def.field]?.text ?? p.before[def.field]?.text ?? '';
+  }
+  return out;
+}
+
+/**
+ * 预检结果的导出工作簿（纯构造，不碰 res / 不查库）。
+ *
+ * 第一张表就是「用户填过的表 + 行号/判定/原因三列附注」——附注列不在更新列集里，
+ * 所以导出的文件可以直接整份重新上传。单测拿它做「导出能被自己读回」的往返验证。
+ */
+export function buildUpdatePreviewWorkbook(plan: PlanRow[]): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('预检结果');
+  ws.columns = [
+    { header: '行号', key: '行号', width: 8 },
+    { header: '判定', key: '判定', width: 14 },
+    { header: '原因', key: '原因', width: 46 },
+    ...UPDATE_IMPORT_COLUMNS.map((c) => ({ header: c, key: c, width: c.includes('地址') ? 26 : 16 })),
+  ];
+  for (const p of plan) {
+    const raw = rawOf(p);
+    ws.addRow({
+      行号: p.rowNo,
+      判定: ACTION_LABELS[p.action] ?? p.action,
+      原因: p.reason ?? '',
+      ...Object.fromEntries(UPDATE_IMPORT_COLUMNS.map((c) => [c, raw[c] ?? ''])),
+    });
+  }
+  ws.getRow(1).font = { bold: true };
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  // 身份证号必须是文本，否则 Excel 会按科学计数法显示、再上传就废了
+  ws.getColumn('身份证号').numFmt = '@';
+
+  // 第二张表：改这份文件时要知道的几条（读表只认有数据的第一张，不影响回传）
+  const help = wb.addWorksheet('怎么用');
+  help.columns = [
+    { header: '这一列', key: 'a', width: 24 },
+    { header: '说明', key: 'b', width: 76 },
+  ];
+  [
+    ['行号 / 判定 / 原因', '本系统加的附注，重新上传时自动忽略，不用删。'],
+    ['只改这 6 列', `只有 ${UPDATABLE_FIELDS.map((f) => f.label).join('、')} 能从「更新导入」写进档案。`],
+    ['空单元格', '留空表示「这项没核对」，不会把库里已有的值清空。'],
+    ['判定 = 冲突 / 跳过', '按「原因」改对后，整份文件重新上传预检即可。'],
+    ['判定 = 未在系统中', '这批人库里还没有，请走「数据导入」新增，本通道只更新不新增。'],
+  ].forEach(([a, b]) => help.addRow({ a, b }));
+  help.getRow(1).font = { bold: true };
+  return wb;
+}
+
+router.get(
+  '/import-update/batches/:id/export',
+  requirePermission('excel:import'),
+  async (req: Request, res: Response) => {
+    const batchId = Number(req.params.id);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      throw new AppError('批次编号不合法', 400, 'VALIDATION_ERROR');
+    }
+    const batch = await queryOne<any>('SELECT batch_no, plan_json FROM excel_update_batch WHERE id = ?', [batchId]);
+    if (!batch) throw new AppError('批次不存在', 404, 'NOT_FOUND');
+
+    let plan: PlanRow[] = [];
+    try {
+      plan = JSON.parse(batch.plan_json || '[]');
+    } catch {
+      plan = [];
+    }
+
+    const wb = buildUpdatePreviewWorkbook(plan);
+
+    await writeAudit({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'excel:import-update:export',
+      request: { batchId, rows: plan.length },
+      result: 'SUCCESS',
+      ip: req.ip,
+    });
+
+    const buf = await wb.xlsx.writeBuffer();
+    const fileName = `预检结果_${batch.batch_no}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="update_preview_${batch.batch_no}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`
+    );
+    res.send(Buffer.from(buf));
+  }
+);
 
 // ===== 批次列表 =====
 

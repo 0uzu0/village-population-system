@@ -4,7 +4,7 @@ import { query } from '../../config/db';
 import { ok, AppError } from '../../utils/response';
 import { requirePermission } from '../../middleware/rbac';
 import { SPECIAL_IMPORT_SPECS, type SpecialImportSpec, type SpecialImportType } from '../../utils/specialImport';
-import { IMPORT_COLUMNS, KEYGROUP_COLUMNS, KEYGROUP_ALIASES } from './shared';
+import { IMPORT_COLUMNS, KEYGROUP_COLUMNS, KEYGROUP_ALIASES, UPDATE_IMPORT_COLUMNS } from './shared';
 
 // ===== 以下内容自 modules/excel.ts 机械搬迁，未改动逻辑 =====
 
@@ -70,6 +70,57 @@ router.get('/template', requirePermission('excel:import'), async (_req: Request,
   const buf = await wb.xlsx.writeBuffer();
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', 'attachment; filename="population_import_template.xlsx"');
+  res.send(Buffer.from(buf));
+});
+
+/**
+ * 「更新导入」模板的工作簿（纯构造，不碰 res；单测里拿它做读回验证）。
+ *
+ * 只有 9 列：身份两列 + 性别（可空）+ 6 个可更新字段。
+ * 为什么不复用「数据导入」的 14 列：14 列里有一半从这条通道改不了
+ * （出生日期、家庭编号、与户主关系、户籍归属、人员状态），摆出来只会让人误以为能改。
+ */
+export function buildUpdateTemplateWorkbook(): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('更新导入模板');
+  ws.columns = UPDATE_IMPORT_COLUMNS.map((c) => ({ header: c, key: c, width: c.includes('地址') ? 26 : 16 }));
+  ws.addRow([
+    '张三',
+    '320102199001011234',
+    '男',
+    '13800000000',
+    '13900000000',
+    '示例村一巷1号',
+    '示例村一巷1号',
+    '幸福村',
+    'G001',
+  ]);
+  ws.getRow(1).font = { bold: true };
+  ws.getRow(2).getCell('身份证号').numFmt = '@';
+
+  // 第二张表只作说明：导入只解析有数据的第一张表，不影响解析
+  const help = wb.addWorksheet('填写说明');
+  help.columns = [
+    { header: '列名', key: 'col', width: 18 },
+    { header: '填写要求', key: 'note', width: 76 },
+  ];
+  [
+    ['姓名 / 身份证号', '必填。按身份证号匹配库里已有的人；姓名与库里不一致会判「冲突」，不会改名。'],
+    ['性别', '可空。填了会核对，填错判「冲突」；留空则不核。'],
+    ['手机号 / 备用手机号 / 户籍地址 / 实际居住地址 / 所属村庄 / 网格编号', '只有这 6 项能通过「更新导入」写进档案。'],
+    ['空白单元格', '表示「这项没核对」，库里已有值不会被清空。'],
+    ['家庭编号 / 与户主关系 / 人员状态', '不能从这里改（各有正确入口），填了也只报差异、不写库。'],
+    ['系统里没有的人', '会判「未在系统中」，本通道只更新不新增，请走「数据导入」。'],
+  ].forEach(([col, note]) => help.addRow({ col, note }));
+  help.getRow(1).font = { bold: true };
+  return wb;
+}
+
+/** 下载「更新导入」模板：只要身份两列 + 6 个可更新字段，按这个填完就能预检 */
+router.get('/template/update', requirePermission('excel:import'), async (_req: Request, res: Response) => {
+  const buf = await buildUpdateTemplateWorkbook().xlsx.writeBuffer();
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="update_import_template.xlsx"');
   res.send(Buffer.from(buf));
 });
 
