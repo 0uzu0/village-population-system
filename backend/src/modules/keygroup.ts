@@ -11,6 +11,7 @@ import { activeSql } from '../utils/personStatus';
 import { FOCUS_GROUPS, allFocusTagCodes, buildQuickGroups, isAgeGroup } from '../utils/focusGroups';
 import { z } from 'zod';
 import { queryEnum } from '../utils/schema';
+import { buildKeywordFilter } from '../services/personQuery';
 
 const router = Router();
 router.use(authMiddleware);
@@ -131,9 +132,13 @@ router.get('/query', requirePermission('keygroup:view'), async (req: Request, re
     conditions.push('含已迁出/死亡的历史档案');
   }
 
-  if (q.keyword) { where.push('(p.name LIKE ? OR p.id_card LIKE ? OR p.phone LIKE ? OR p.phone_backup LIKE ?)'); params.push(`%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`); conditions.push(`姓名/身份证号/手机号含「${q.keyword}」`); }
-  // 与人员列表同一口径：拼音首字母（zs → 张三），仅拉丁字母关键词才追加
-  if (q.keyword && /[a-z]/i.test(q.keyword)) { where.push('p.name_pinyin LIKE ?'); params.push(`%${q.keyword.toLowerCase()}%`); }
+  // 与人员列表同一搜索口径（身份证/手机号全角折半角、拼音首字母同在 OR 组内）
+  const keywordFilter = q.keyword ? buildKeywordFilter(q.keyword) : null;
+  if (keywordFilter) {
+    where.push(keywordFilter.sql);
+    params.push(...keywordFilter.params);
+    conditions.push(`姓名/身份证号/手机号含「${q.keyword}」`);
+  }
   if (q.gridId) {
     where.push('p.grid_id = ?'); params.push(q.gridId);
     const g = await queryOne<any>('SELECT name FROM grid WHERE id = ?', [q.gridId]);

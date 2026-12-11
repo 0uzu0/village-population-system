@@ -12,6 +12,7 @@ import { PERSON_STATUSES, isActiveStatus } from '../utils/personStatus';
 import { pickPopulationTags } from '../utils/populationTags';
 import { normalizeRelation } from '../utils/relation';
 import { tsRandPart } from '../utils/id';
+import { normalizeSearchText, normalizedCodeColumn } from '../utils/searchText';
 import { z } from 'zod';
 
 const router = Router();
@@ -41,7 +42,16 @@ router.get('/', requirePermission('excel:import'), async (req: Request, res: Res
   if (q.status) { where.push('ip.status = ?'); params.push(q.status); }
   if (q.reason) { where.push('ip.reason = ?'); params.push(q.reason); }
   if (q.batchNo) { where.push('ip.batch_no = ?'); params.push(q.batchNo); }
-  if (q.keyword) { where.push('(ip.name LIKE ? OR ip.id_card LIKE ? OR ip.phone LIKE ?)'); params.push(`%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`); }
+  // 姓名按原样比；身份证号 / 手机号按去空白、全角折半角后的值比（校验位 X 有全角、半角两种打法，
+  // unicode_ci 不折叠宽度，直接 LIKE 原值会漏掉其中一种）
+  if (q.keyword) {
+    const typed = q.keyword.trim();
+    const code = normalizeSearchText(typed);
+    where.push(
+      `(ip.name LIKE ? OR ${normalizedCodeColumn('ip.id_card')} LIKE ? OR ${normalizedCodeColumn('ip.phone')} LIKE ?)`
+    );
+    params.push(`%${typed}%`, `%${code}%`, `%${code}%`);
+  }
 
   const whereSql = where.join(' AND ');
   const totalRow = await queryOne<any>(`SELECT COUNT(*) AS cnt FROM import_pending ip WHERE ${whereSql}`, params);

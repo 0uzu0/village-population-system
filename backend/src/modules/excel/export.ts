@@ -9,6 +9,7 @@ import { formatDateOrEmpty } from '../../utils/date';
 import { activeSql } from '../../utils/personStatus';
 import { FOCUS_GROUPS } from '../../utils/focusGroups';
 import { queryEnum } from '../../utils/schema';
+import { buildKeywordFilter } from '../../services/personQuery';
 import { UPLOAD_DIR } from './shared';
 
 import path from 'path';
@@ -137,17 +138,12 @@ export async function loadTagNameMap(): Promise<Map<string, string>> {
 export function buildExportWhere(body: ExportParams): { whereSql: string; params: any[] } {
   const where: string[] = ['1=1'];
   const params: any[] = [];
-  // 与人员列表保持同一搜索口径：姓名 / 身份证号 / 手机号（含备用）/ 户籍地址 / 实际居住地址
-  if (body.keyword) {
-    where.push(
-      '(p.name LIKE ? OR p.id_card LIKE ? OR p.phone LIKE ? OR p.phone_backup LIKE ? OR p.hukou_address LIKE ? OR p.live_address LIKE ?)'
-    );
-    params.push(`%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`, `%${body.keyword}%`);
-    // 与人员列表同一口径：拼音首字母（zs → 张三），仅拉丁字母关键词才追加
-    if (/[a-z]/i.test(body.keyword)) {
-      where.push('p.name_pinyin LIKE ?');
-      params.push(`%${body.keyword.toLowerCase()}%`);
-    }
+  // 与人员列表保持同一搜索口径（含全角/半角 X 归一、拼音首字母）：共用 buildKeywordFilter，
+  // 不再各写一份 OR 串——历史上就是因为两份写法不一致，导出和列表各筛出一批人。
+  const keywordFilter = buildKeywordFilter(body.keyword);
+  if (keywordFilter) {
+    where.push(keywordFilter.sql);
+    params.push(...keywordFilter.params);
   }
   if (body.villages) {
     const names = body.villages.split(',').map((s) => s.trim()).filter((s) => s !== '');

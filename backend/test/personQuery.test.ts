@@ -16,16 +16,32 @@ describe('buildPersonListQuery', () => {
     expect(direction).toBe('ASC');
   });
 
-  it('keyword 模糊匹配姓名/身份证/手机号/户籍地址/居住地址（6 个占位符）', () => {
+  it('keyword 匹配姓名/身份证/手机号/户籍地址/居住地址，编码字段走归一化表达式', () => {
     const q = listQuerySchema.parse({ keyword: '张三' });
     const { whereSql, params } = buildPersonListQuery(q);
     expect(whereSql).toContain('p.name LIKE ?');
-    expect(whereSql).toContain('p.id_card LIKE ?');
-    expect(whereSql).toContain('p.phone LIKE ?');
-    expect(whereSql).toContain('p.phone_backup LIKE ?');
+    expect(whereSql).toContain('p.id_card');
+    expect(whereSql).toContain('p.phone');
+    expect(whereSql).toContain('p.phone_backup');
     expect(whereSql).toContain('p.hukou_address LIKE ?');
     expect(whereSql).toContain('p.live_address LIKE ?');
+    // 身份证/手机号是 REPLACE 链表达式（全角折半角），不是裸列
+    expect(whereSql).toContain('REPLACE(');
+    expect(whereSql).not.toContain('p.id_card LIKE ?');
     expect(params).toEqual(['%张三%', '%张三%', '%张三%', '%张三%', '%张三%', '%张三%']);
+  });
+
+  it('身份证号全角 X 归一：全角Ｘ 输入按半角 X 去查（现场报过搜不到）', () => {
+    const q = listQuerySchema.parse({ keyword: '11010519491231002Ｘ' });
+    const { params } = buildPersonListQuery(q);
+    expect(params[1]).toBe('%11010519491231002X%');
+  });
+
+  it('拼音首字母与 6 列在同一个 OR 组内（zs 才能搜到张三）', () => {
+    const q = listQuerySchema.parse({ keyword: 'zs' });
+    const { whereSql } = buildPersonListQuery(q);
+    expect(whereSql).toContain(' OR p.name_pinyin LIKE ?');
+    expect(whereSql).not.toContain(') AND p.name_pinyin');
   });
 
   it('keyword 与网格/村庄条件可叠加', () => {
@@ -68,10 +84,9 @@ describe('buildPersonListQuery', () => {
 
 /** 导出 /excel/export 与人员列表必须同口径（历史踩坑：筛完导出是另一批人） */
 describe('excel 导出与人员列表口径一致', () => {
-  it('导出 keyword 搜索口径与列表一致（含户籍/居住地址）', () => {
-    expect(exportSrc).toContain(
-      '(p.name LIKE ? OR p.id_card LIKE ? OR p.phone LIKE ? OR p.phone_backup LIKE ? OR p.hukou_address LIKE ? OR p.live_address LIKE ?)'
-    );
+  it('导出 keyword 口径与列表一致：共用 buildKeywordFilter，不再各写一份 OR 串', () => {
+    expect(exportSrc).toContain('buildKeywordFilter(body.keyword)');
+    expect(exportSrc).not.toContain('p.name LIKE ? OR p.id_card LIKE ?');
   });
 
   it('导出支持 villages 多选筛选（列表有、导出也必须有）', () => {

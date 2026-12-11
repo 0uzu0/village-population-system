@@ -7,6 +7,7 @@ import { disabilityLevelLabel } from '../utils/disability';
 import { activeSql } from '../utils/personStatus';
 import { buildPersonTagFilter, buildAgeFilter } from '../utils/tagQuery';
 import { queryEnum } from '../utils/schema';
+import { normalizeSearchText, normalizedCodeColumn } from '../utils/searchText';
 
 /**
  * 人员查询的读侧服务：入参校验、SQL 条件拼装、DB 行 → 前端展示结构。
@@ -125,6 +126,43 @@ export interface BuiltPersonListQuery {
 }
 
 /**
+ * 人员检索的 keyword 子句：姓名 / 身份证号 / 手机号（含备用）/ 户籍地址 / 实际居住地址，
+ * 外加拼音首字母（zs → 张三）。列表与报表导出共用这一份，避免「筛完导出是另一批人」。
+ *
+ * 与旧写法相比有两处修正，都是现场报过的问题：
+ * 1. 身份证号、手机号按「去空白 + 全角折半角」后的表达式比较。校验位 X 在库里是半角，
+ *    输入法全角状态下打出来是全角 Ｘ，两者码点不同；MySQL 的 unicode_ci 只忽略大小写、
+ *    不折叠宽度，所以「号码里带 X 的人」搜不出来（见 utils/searchText.ts）。
+ * 2. 拼音首字母必须和上面 6 列在**同一个 OR 组**里。旧写法把拼音条件 push 成了独立条件，
+ *    拼出来是 `(6 列命中) AND p.name_pinyin LIKE ?`——等于要求同时命中，
+ *    于是输入 zs 永远搜不到「张三」。
+ *
+ * keyword 来自查询串，一律走占位符，不进 SQL 文本。
+ */
+export function buildKeywordFilter(keyword: string | null | undefined, alias = 'p'): { sql: string; params: any[] } | null {
+  const typed = String(keyword ?? '').trim();
+  if (!typed) return null;
+
+  // 姓名、地址保持原样输入（地址里可能有空格，抹掉会改语义）；
+  // 身份证 / 手机号属编码类字段，按折半角 + 去空白后的值比。
+  const code = normalizeSearchText(typed);
+  const params: any[] = [`%${typed}%`, `%${code}%`, `%${code}%`, `%${code}%`, `%${typed}%`, `%${typed}%`];
+  let sql =
+    `(${alias}.name LIKE ?` +
+    ` OR ${normalizedCodeColumn(`${alias}.id_card`)} LIKE ?` +
+    ` OR ${normalizedCodeColumn(`${alias}.phone`)} LIKE ?` +
+    ` OR ${normalizedCodeColumn(`${alias}.phone_backup`)} LIKE ?` +
+    ` OR ${alias}.hukou_address LIKE ?` +
+    ` OR ${alias}.live_address LIKE ?`;
+  // 拼音首字母：只有关键词含拉丁字母才追加（纯中文永远匹配不上 name_pinyin）
+  if (/[a-z]/i.test(code)) {
+    sql += ` OR ${alias}.name_pinyin LIKE ?`;
+    params.push(`%${code.toLowerCase()}%`);
+  }
+  return { sql: `${sql})`, params };
+}
+
+/**
  * 把查询参数拼成 WHERE / ORDER BY。
  *
  * 排序**必须**走白名单：sortBy 来自前端查询串，直接拼进 SQL 就是注入点。
@@ -134,19 +172,10 @@ export function buildPersonListQuery(q: PersonListQuery): BuiltPersonListQuery {
   const where: string[] = ['1=1'];
   const params: any[] = [];
 
-  if (q.keyword) {
-    // 姓名 / 身份证号 / 手机号（含备用）/ 户籍地址 / 实际居住地址 模糊匹配
-    where.push(
-      '(p.name LIKE ? OR p.id_card LIKE ? OR p.phone LIKE ? OR p.phone_backup LIKE ? OR p.hukou_address LIKE ? OR p.live_address LIKE ?)'
-    );
-    params.push(`%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`, `%${q.keyword}%`);
-    // 拼音首字母检索（输入 zs 命中「张三」）。只有关键词含拉丁字母时才追加这一条：
-    // 纯中文关键词永远匹配不上 name_pinyin，加上去只是让 MySQL 白比一列；
-    // 而姓名检索的 6 列口径（含身份证后四位）保持原样不动。
-    if (/[a-z]/i.test(q.keyword)) {
-      where.push('p.name_pinyin LIKE ?');
-      params.push(`%${q.keyword.toLowerCase()}%`);
-    }
+  const keywordFilter = buildKeywordFilter(q.keyword);
+  if (keywordFilter) {
+    where.push(keywordFilter.sql);
+    params.push(...keywordFilter.params);
   }
   if (q.gender) {
     where.push('p.gender = ?');

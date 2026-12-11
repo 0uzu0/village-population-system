@@ -15,7 +15,13 @@ export interface IdCardResult {
 }
 
 export function validateIdCard(id: string): IdCardResult {
-  const value = (id || '').trim().toUpperCase();
+  // NFKC 把全角字母/数字折成半角（输入法全角状态打出的 Ｘ、１ 等），再去掉空格与连字符，
+  // 然后统一大写。这样「全角Ｘ」与「半角X」落库前就是同一个值，检索、唯一键、校验位计算
+  // 都只看一种形态。
+  const value = String(id ?? '')
+    .normalize('NFKC')
+    .replace(/[\s-]/g, '')
+    .toUpperCase();
   if (value.length === 15) {
     if (!/^\d{15}$/.test(value)) {
       return { valid: false, message: '15位身份证必须为数字' };
