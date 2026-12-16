@@ -85,6 +85,7 @@ export const excelApi = {
   template: () => request.get('/excel/template', { responseType: 'blob' }),
   import: (formData: FormData) => post('/excel/import', formData),
   keyGroupTypes: () => get<Array<{ type: string; label: string }>>('/excel/key-group/types'),
+  /** 旧版 5 列重点人群名单模板（v2.9.1 起页面不再使用，保留 API 兼容旧脚本） */
   keyGroupTemplate: () => request.get('/excel/template/key-group', { responseType: 'blob' }),
   importKeyGroup: (formData: FormData) => post('/excel/import-key-group', formData),
   specialTypes: () => get<Array<{ type: string; label: string }>>('/excel/special/types'),
@@ -93,20 +94,21 @@ export const excelApi = {
   importTasks: (params: ListParams) => get<PageResult>('/excel/import-tasks', params),
   importErrors: (id: number) => get(`/excel/import-tasks/${id}/errors`),
   /**
-   * 更新导入（按身份证号匹配已有档案，只改白名单里的手机号/地址/村庄/网格）。
+   * 名单更新与打标签（合并原「重点人群导入」与「更新导入」）：
+   * 按身份证号匹配已有档案，更新白名单里的手机号/地址/村庄/网格，并按「人员类别」打重点人群标签。
    *
    * 为什么拆成 preview + apply 两步：`/excel/import` 是「新增」，身份证已存在就整行失败，
    * 而现场拿回来的是重新核对过的名单——几千行不可能手改。但「批量覆盖」是危险动作，
    * 所以先把差异算出来给用户看（preview 不写库，可以反复上传），
-   * 看清「改谁、改哪一格、从什么改成什么」之后再 apply 落库，并留下可撤销的变更记录。
+   * 看清「改谁、改哪一格、打什么标签」之后再 apply 落库，并留下可撤销的变更记录。
    */
   previewImportUpdate: (formData: FormData) => post('/excel/import-update/preview', formData),
-  /** 执行更新：fields 必须是白名单里的键；reason 会记进变更记录，便于事后追责 */
+  /** 执行更新：fields 必须是白名单里的键；applyTags 控制是否执行本批标签；reason 记进变更记录 */
   applyImportUpdate: (data: ApiPayload) => post('/excel/import-update/apply', data),
-  /** 撤销某次更新（30 天窗口内；期间被手工改过的格子后端会跳过不动） */
+  /** 撤销某次更新/标签（30 天窗口内；期间被手工改过的格子与标签后端会跳过不动） */
   undoImportUpdate: (id: number) => post(`/excel/import-update/${id}/undo`),
   importUpdateBatches: (params: ListParams) => get<PageResult>('/excel/import-update/batches', params),
-  /** 更新导入专用模板（身份两列 + 6 个可更新字段，9 列；14 列旧模板照样能读） */
+  /** 合并导入模板（身份/联系字段 + 人员类别/依据/生效日期，13 列；旧 5/9/14 列模板仍可读） */
   updateTemplate: () => request.get('/excel/template/update', { responseType: 'blob' }),
   /** 把某次预检的结果导成 Excel：原表 + 「行号/判定/原因」附注，改完可整份重新上传 */
   exportImportUpdate: (id: number) =>

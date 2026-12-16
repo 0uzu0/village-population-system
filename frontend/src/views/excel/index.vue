@@ -46,34 +46,41 @@
           <ImportTaskTable :tasks="tasks" :loading="loading" @refresh="loadTasks" />
         </el-tab-pane>
 
-        <!-- 重点人群导入：名单打标签 + 专项台账（残疾人/特困/低保）合并为一个入口 -->
-        <el-tab-pane label="重点人群导入" name="keygroup">
+        <!-- 重点人群与信息更新：名单更新与打标签 + 专项台账合并为一个入口 -->
+        <el-tab-pane label="重点人群与信息更新" name="keygroup">
           <el-radio-group v-model="kgMode" class="mode-switch">
-            <el-radio-button value="list">名单打标签</el-radio-button>
+            <el-radio-button value="list">名单更新与打标签</el-radio-button>
             <el-radio-button value="special">专项台账</el-radio-button>
           </el-radio-group>
 
-          <!-- 模式一：名单打标签（原有逻辑） -->
+          <!-- 模式一：名单更新与打标签（原「更新导入」+「名单打标签」合并） -->
           <template v-if="kgMode === 'list'">
             <div class="import-box">
               <div class="steps">
-                <el-steps :active="1" align-center>
-                  <el-step title="下载名单模板" description="5 列：姓名/身份证号/人员类别/依据/生效日期" />
-                  <el-step title="匹配人员" description="按身份证号定位已有档案" />
-                  <el-step title="批量打标签" description="党员、退役、优抚、低保、特困、残疾等" />
+                <el-steps :active="updStepActive" align-center>
+                  <el-step title="上传名单" description="按身份证号匹配已有档案" />
+                  <el-step title="预检差异" description="看清改谁、改哪一格、打什么标签" />
+                  <el-step title="确认执行" description="字段更新 + 标签写入，30 天内可撤销" />
                 </el-steps>
               </div>
 
               <div class="kg-config">
                 <div class="kg-field">
                   <span class="kg-label">默认类别</span>
-                  <el-select v-model="kgForm.defaultCode" placeholder="整张表都是同一类别时可在此指定" clearable filterable style="width: 200px">
+                  <el-select
+                    v-model="mergeForm.defaultCode"
+                    placeholder="整张表都是同一类别时可在此指定"
+                    clearable
+                    filterable
+                    style="width: 200px"
+                    @change="onMergeSettingsChange"
+                  >
                     <el-option v-for="t in kgTypes" :key="t.code" :label="t.label" :value="t.code" />
                   </el-select>
                 </div>
                 <div class="kg-field">
-                  <span class="kg-label">生效方式</span>
-                  <el-radio-group v-model="kgForm.applyMode">
+                  <span class="kg-label">标签生效方式</span>
+                  <el-radio-group v-model="mergeForm.applyMode" @change="onMergeSettingsChange">
                     <el-radio value="ACTIVE">直接生效</el-radio>
                     <el-radio value="AUDIT">待审核</el-radio>
                   </el-radio-group>
@@ -81,49 +88,248 @@
               </div>
 
               <div class="import-actions">
-                <el-button v-if="auth.hasPermission('excel:import')" @click="downloadKeyGroupTemplate">
-                  <el-icon><Download /></el-icon>下载名单模板
+                <el-button v-if="auth.hasPermission('excel:import')" @click="downloadUpdateTemplate">
+                  <el-icon><Download /></el-icon>下载模板
                 </el-button>
                 <el-upload
                   v-if="auth.hasPermission('excel:import')"
                   :show-file-list="false"
                   :before-upload="beforeUpload"
-                  :http-request="doImportKeyGroup"
+                  :http-request="doPreviewUpdate"
                   accept=".xlsx,.xls"
+                  :disabled="previewing"
                 >
-                  <el-button type="primary"><el-icon><Upload /></el-icon>上传并打标签</el-button>
+                  <el-button type="primary" :loading="previewing">
+                    <el-icon><Upload /></el-icon>开始预检
+                  </el-button>
                 </el-upload>
+                <span v-if="previewData" class="upd-file-hint">
+                  当前预检：{{ previewData.fileName }}（{{ fmtNum(previewData.total) }} 行，批次 {{ previewData.batchNo }}）
+                </span>
               </div>
 
               <el-alert type="info" :closable="false" style="margin-top: 16px">
                 <div class="rule-list">
-                  <div>1. 模板共 5 列：<b>姓名、身份证号、人员类别、依据/备注、生效日期</b>（后两列可留空）。</div>
-                  <div>2. 人员类别可写：{{ kgTypeText }}；也可直接写标签编码（如 VETERAN）。多个类别用逗号分隔。</div>
-                  <div>3. 在「人口标签」里<b>新增的标签会自动生效</b>，按标签名称或编码填写即可，无需修改模板。</div>
-                  <div>4. <b>本导入不新建人员</b>，只按身份证号匹配已有档案并打标签；未匹配到的行会报错并可下载错误行。</div>
-                  <div>5. 身份证号留空时按姓名匹配，姓名在系统中不唯一会要求补填身份证号，避免张冠李戴。</div>
-                  <div>6. 已存在的标签自动跳过，不会重复关联；标为「需要审核」的标签默认直接生效，可改为「待审核」。</div>
+                  <div>1. 模板 13 列：姓名、身份证号、性别、出生日期 + 6 个可更新字段 + 人员类别、依据/备注、生效日期；旧的 9 列更新模板、5 列名单模板、14 列人员模板也能读。</div>
+                  <div>2. 联系字段只改下面勾选的那几个；人员类别按标签名称/编码/别名识别，多个用逗号分隔，留空则用「默认类别」。</div>
+                  <div>3. <b>系统里没有的人不会在这里新增</b>；只有「纯打标签」的行在身份证为空时可按系统内唯一姓名匹配。</div>
+                  <div>4. 预检只算差异、不写库；点「确认执行」才写字段和标签，并写入变更记录，30 天内可在下方批次列表里撤销。</div>
+                  <div>5. <b>标签只新增</b>：已有同名标签或互斥标签时跳过并提示，不会自动替换已有标签；冲突/跳过可导出 Excel 改完重传。</div>
                 </div>
               </el-alert>
 
-              <div v-if="kgResult" class="kg-result">
-                <div class="kg-result-title">
-                  最近一次名单导入结果
-                  <el-tag size="small" :type="kgTagType(kgResult.status)">{{ kgStatusText(kgResult.status) }}</el-tag>
+              <!-- 第 2 步：预检结果 -->
+              <template v-if="previewData">
+                <div class="upd-cards">
+                  <div class="upd-card is-update">
+                    <span class="num">{{ fmtNum(previewData.counts.update) }}</span><span class="lbl">将更新</span>
+                  </div>
+                  <div class="upd-card">
+                    <span class="num">{{ fmtNum(previewData.counts.same) }}</span><span class="lbl">与库一致</span>
+                  </div>
+                  <div class="upd-card is-warn">
+                    <span class="num">{{ fmtNum(previewData.counts.conflict) }}</span><span class="lbl">有冲突</span>
+                  </div>
+                  <div class="upd-card is-bad">
+                    <span class="num">{{ fmtNum(previewData.counts.skipped) }}</span><span class="lbl">跳过</span>
+                  </div>
+                  <div class="upd-card is-muted">
+                    <span class="num">{{ fmtNum(previewData.counts.newPerson) }}</span><span class="lbl">未在系统中</span>
+                  </div>
+                  <div class="upd-card is-update">
+                    <span class="num">{{ fmtNum(previewData.counts.tagAdd) }}</span><span class="lbl">将打标签</span>
+                  </div>
+                  <div class="upd-card is-muted">
+                    <span class="num">{{ fmtNum(previewData.counts.tagSkip) }}</span><span class="lbl">标签跳过</span>
+                  </div>
                 </div>
-                <div class="kg-stats">
-                  <div class="kgs-item"><span class="num">{{ kgResult.total }}</span><span class="lbl">名单行数</span></div>
-                  <div class="kgs-item"><span class="num">{{ kgResult.matched }}</span><span class="lbl">匹配到人员</span></div>
-                  <div class="kgs-item is-ok"><span class="num">{{ kgResult.tagged }}</span><span class="lbl">新增标签</span></div>
-                  <div class="kgs-item"><span class="num">{{ kgResult.skipped }}</span><span class="lbl">已存在跳过</span></div>
-                  <div class="kgs-item is-bad"><span class="num">{{ kgResult.fail }}</span><span class="lbl">未匹配/失败</span></div>
+
+                <el-radio-group v-model="updRowGroup" class="upd-group-switch">
+                  <el-radio-button value="update">将更新</el-radio-button>
+                  <el-radio-button value="conflict">有冲突</el-radio-button>
+                  <el-radio-button value="skipped">跳过</el-radio-button>
+                  <el-radio-button value="newPerson">未在系统中</el-radio-button>
+                </el-radio-group>
+
+                <!-- 冲突/跳过几百条时网页上看不完也改不完：导成 Excel 改完整份回传 -->
+                <div class="upd-export-bar">
+                  <el-button size="small" :loading="exportingBatchId === previewData.batchId" @click="exportBatch(previewData)">
+                    <el-icon><Download /></el-icon>导出预检结果（Excel）
+                  </el-button>
+                  <span class="upd-file-hint">含「行号 / 判定 / 原因」三列，重新上传时自动忽略；改完整份再预检即可</span>
                 </div>
-                <div class="kg-result-ops">
-                  <el-button v-if="kgResult.fail" link type="primary" size="small" @click="downloadErrors({ id: kgResult.taskId })">下载错误行</el-button>
-                  <el-button link type="primary" size="small" @click="$router.push('/persons')">查看人员档案</el-button>
-                  <el-button link type="primary" size="small" @click="$router.push('/key-groups')">查看重点人群</el-button>
+
+                <!-- 将更新：把 changes 逐格摊开成「字段：旧 → 新」，标签增删单独列 -->
+                <el-table v-if="updRowGroup === 'update'" :data="previewData.updateRows" size="small" max-height="460">
+                  <el-table-column prop="rowNo" label="行号" width="72" />
+                  <el-table-column prop="name" label="姓名" width="100" />
+                  <el-table-column prop="idCard" label="身份证号" width="180" />
+                  <el-table-column label="差异（旧 → 新）与标签" min-width="380">
+                    <template #default="{ row }">
+                      <div v-for="c in row.changes" :key="c.field" class="upd-diff">
+                        <span class="upd-diff-label">{{ c.label }}</span>
+                        <span class="upd-diff-old">{{ c.oldValue || '（空）' }}</span>
+                        <span class="upd-diff-arrow">→</span>
+                        <span class="upd-diff-new">{{ c.newValue || '（空）' }}</span>
+                      </div>
+                      <div v-for="t in row.tagAdds" :key="'tag-' + t.tagId" class="upd-diff">
+                        <span class="upd-diff-label">打标签</span>
+                        <span class="upd-diff-new">{{ t.name }}</span>
+                        <span class="upd-muted">{{ t.status === 'PENDING' ? '（待审核）' : '' }}</span>
+                      </div>
+                      <div v-for="g in row.ignored" :key="'ig-' + g.field" class="upd-diff is-ignored">
+                        不更新（需到对应模块改）：{{ g.label }}：{{ g.oldValue || '（空）' }} → {{ g.newValue || '（空）' }}
+                      </div>
+                      <div v-for="s in row.tagSkips" :key="'ts-' + s.name" class="upd-diff is-ignored">
+                        标签跳过：{{ s.name }}：{{ s.reason }}
+                      </div>
+                    </template>
+                  </el-table-column>
+                  <template #empty><el-empty description="没有可更新的行" :image-size="60" /></template>
+                </el-table>
+
+                <!-- 冲突 / 跳过 / 未在系统中：只有原因，没有差异可看 -->
+                <el-table v-else :data="updRowsOfGroup" size="small" max-height="460">
+                  <el-table-column prop="rowNo" label="行号" width="72" />
+                  <el-table-column prop="name" label="姓名" width="120" />
+                  <el-table-column prop="idCard" label="身份证号" width="200" />
+                  <el-table-column label="原因" min-width="320">
+                    <template #default="{ row }">
+                      <span v-if="updRowGroup === 'newPerson'" class="upd-muted">
+                        系统里没有这个身份证号，本导入不新增人员，请用「数据导入」录入
+                      </span>
+                      <span v-else>{{ row.reason }}</span>
+                    </template>
+                  </el-table-column>
+                  <template #empty><el-empty description="这一类没有数据" :image-size="60" /></template>
+                </el-table>
+
+                <div v-if="updGroupTruncated" class="upd-truncated">
+                  只显示前 500 行，实际共 {{ fmtNum(updGroupCount) }} 条（上方数字是完整数量，执行时按整批处理）。
                 </div>
-              </div>
+
+                <!-- 字段勾选 + 标签开关：白名单之外的列即使表里有值也不会写库 -->
+                <div class="upd-fields">
+                  <div class="upd-fields-title">这次要更新哪些字段 / 标签</div>
+                  <el-checkbox-group v-model="updForm.fields">
+                    <el-checkbox v-for="f in UPDATE_FIELD_LIST" :key="f.key" :value="f.key">{{ f.label }}</el-checkbox>
+                  </el-checkbox-group>
+                  <div class="upd-tag-apply">
+                    <el-checkbox v-model="updForm.applyTags" :disabled="!previewData.counts.tagAdd">
+                      同时执行重点人群标签（将新增 {{ fmtNum(previewData.counts.tagAdd) }} 条）
+                    </el-checkbox>
+                  </div>
+                  <div v-if="!updCanApply" class="upd-hint is-bad">至少选择一个字段或勾选执行标签（本批次没有可执行标签时只能选字段）</div>
+                  <div v-else class="upd-hint">
+                    {{ updForm.fields.length ? '没勾的字段即使表里有新值也不会写库。' : '本次只打标签，不更新联系字段。' }}
+                    {{ updForm.applyTags ? '' : '标签也不会执行。' }}
+                  </div>
+                  <el-input
+                    v-model="updForm.reason"
+                    maxlength="100"
+                    show-word-limit
+                    placeholder="本次更新的原因（可选，会记进变更记录，例如：2026 年低保复核后更新联系电话）"
+                    style="max-width: 560px; margin-top: 10px"
+                  />
+                </div>
+
+                <div class="upd-apply">
+                  <el-button
+                    v-if="auth.hasPermission('excel:import')"
+                    type="primary"
+                    :loading="applying"
+                    :disabled="!updCanApply || !!applyResult"
+                    @click="doApplyUpdate"
+                  >
+                    {{ applyResult ? '本批次已执行' : `确认执行 ${fmtNum(previewData.counts.update)} 条` }}
+                  </el-button>
+                  <span class="upd-hint">字段更新会直接覆盖库里现有的值；标签只新增，不自动替换已有互斥标签。请先核对上面的差异。</span>
+                </div>
+
+                <!-- 执行结果 -->
+                <div v-if="applyResult" class="upd-result">
+                  <div class="upd-result-title">
+                    本次执行结果
+                    <el-tag size="small" type="success">已写入变更记录</el-tag>
+                  </div>
+                  <div class="upd-stats">
+                    <div class="upd-stat"><span class="num is-ok">{{ fmtNum(applyResult.updated) }}</span><span class="lbl">更新成功</span></div>
+                    <div class="upd-stat"><span class="num">{{ fmtNum(applyResult.tagged) }}</span><span class="lbl">新增标签</span></div>
+                    <div class="upd-stat" v-if="applyResult.tagSkipped">
+                      <span class="num">{{ fmtNum(applyResult.tagSkipped) }}</span><span class="lbl">标签跳过</span>
+                    </div>
+                    <div class="upd-stat"><span class="num">{{ fmtNum(applyResult.lockSkipped) }}</span><span class="lbl">预检后被改过，跳过</span></div>
+                    <div class="upd-stat"><span class="num is-bad">{{ fmtNum(applyResult.failed.length) }}</span><span class="lbl">失败</span></div>
+                  </div>
+                  <el-table v-if="applyResult.failed.length" :data="applyResult.failed" size="small" max-height="240">
+                    <el-table-column prop="name" label="姓名" width="120" />
+                    <el-table-column prop="reason" label="失败原因" min-width="320" />
+                  </el-table>
+                  <div class="upd-hint">
+                    撤销请在下方批次列表里找这一批（批次 {{ previewData.batchNo }}）。
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <!-- 第 3 步：批次历史（常驻，不单独占一步） -->
+            <div class="card-title" style="margin-top: 24px">名单更新与打标签批次记录</div>
+            <el-table :data="updBatches" v-loading="updBatchesLoading" size="small">
+              <el-table-column prop="batchNo" label="批次号" min-width="150" show-overflow-tooltip />
+              <el-table-column prop="fileName" label="文件名" min-width="180" show-overflow-tooltip />
+              <el-table-column prop="totalRows" label="总行数" width="90">
+                <template #default="{ row }">{{ fmtNum(row.totalRows) }}</template>
+              </el-table-column>
+              <el-table-column label="将更新/一致/冲突/跳过" width="180">
+                <template #default="{ row }">
+                  {{ fmtNum(row.updateCount) }} / {{ fmtNum(row.sameCount) }} / {{ fmtNum(row.conflictCount) }} / {{ fmtNum(row.skippedCount) }}
+                </template>
+              </el-table-column>
+              <el-table-column label="实际更新" width="110">
+                <template #default="{ row }">
+                  <span>{{ fmtNum(row.updatedCount) }}</span>
+                  <div v-if="row.lockSkipped" class="upd-muted">另 {{ fmtNum(row.lockSkipped) }} 条跳过</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="新增标签" width="100">
+                <template #default="{ row }">{{ fmtNum(row.tagAddedCount) }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="updStatusTag(row.status)">{{ updStatusLabel(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="operatorName" label="操作人" width="100" />
+              <el-table-column prop="createdAt" label="预检时间" width="170" />
+              <el-table-column label="操作" width="200" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" size="small" :loading="exportingBatchId === row.id" @click="exportBatch(row)">
+                    导出结果
+                  </el-button>
+                  <el-button
+                    v-if="canUndoUpdate(row)"
+                    link
+                    type="warning"
+                    size="small"
+                    :loading="undoingId === row.id"
+                    @click="undoUpdateBatch(row)"
+                  >
+                    撤销
+                  </el-button>
+                  <span v-else-if="row.status === 'APPLIED'" class="upd-muted">已过 30 天撤销期</span>
+                  <span v-else class="upd-muted">—</span>
+                </template>
+              </el-table-column>
+              <template #empty><el-empty description="暂无名单更新批次" :image-size="60" /></template>
+            </el-table>
+            <div v-if="updBatchPage.total > updBatchPage.pageSize" class="upd-pager">
+              <el-pagination
+                v-model:current-page="updBatchPage.page"
+                :page-size="updBatchPage.pageSize"
+                :total="updBatchPage.total"
+                layout="total, prev, pager, next"
+                @current-change="loadUpdateBatches"
+              />
             </div>
           </template>
 
@@ -205,244 +411,15 @@
             </div>
           </template>
 
-          <!-- 两类任务合并为一张记录表，用「类型」列区分（后端按 task_type 分别取后合并） -->
+          <!-- 历史记录：旧版重点人群名单 + 三类专项台账；新版合并导入的记录见上方批次表 -->
           <ImportTaskTable
-            title="重点人群导入任务记录"
+            title="历史导入任务记录（旧版名单 + 专项台账）"
             :tasks="kgAllTasks" :loading="kgLoading" :show-type="true"
-            empty-text="暂无重点人群导入任务"
+            empty-text="暂无历史导入任务"
             @refresh="loadKgTasks"
           />
         </el-tab-pane>
 
-
-        <!-- 更新导入：按身份证号匹配已有档案，只改白名单里的 6 个字段（手机号/地址/村庄/网格） -->
-        <el-tab-pane label="更新导入" name="update">
-          <div class="import-box">
-            <div class="steps">
-              <el-steps :active="updStepActive" align-center>
-                <el-step title="上传名单" description="按身份证号匹配已有档案" />
-                <el-step title="预检差异" description="看清改谁、改哪一格" />
-                <el-step title="确认更新" description="写入变更记录，30 天内可撤销" />
-              </el-steps>
-            </div>
-
-            <!-- 第 1 步：上传。预检不写库，所以可以反复换文件重来 -->
-            <div class="import-actions">
-              <el-button v-if="auth.hasPermission('excel:import')" @click="downloadUpdateTemplate">
-                <el-icon><Download /></el-icon>下载模板
-              </el-button>
-              <el-upload
-                v-if="auth.hasPermission('excel:import')"
-                :show-file-list="false"
-                :before-upload="beforeUpload"
-                :http-request="doPreviewUpdate"
-                accept=".xlsx,.xls"
-                :disabled="previewing"
-              >
-                <el-button type="primary" :loading="previewing">
-                  <el-icon><Upload /></el-icon>开始预检
-                </el-button>
-              </el-upload>
-              <span v-if="previewData" class="upd-file-hint">
-                当前预检：{{ previewData.fileName }}（{{ fmtNum(previewData.total) }} 行，批次 {{ previewData.batchNo }}）
-              </span>
-            </div>
-
-            <el-alert type="info" :closable="false" style="margin-top: 16px">
-              <div class="rule-list">
-                <div>1. 模板是「更新导入」专用的 9 列版（姓名、身份证号、性别 + 6 个可更新字段）；「数据导入」那份 14 列模板也照样能读，多出来的列会被忽略。</div>
-                <div>2. 只改下面勾选的那几个字段；姓名、身份证号、家庭编号等关键信息不在这里改——改了就再也对不上人。</div>
-                <div>3. <b>系统里没有的人不会在这里新增</b>，预检会把它们单独列出来，请改用「数据导入」新增。</div>
-                <div>4. 预检只算差异、不写库；点「确认更新」才落库，并写入变更记录，30 天内可在下方批次列表里撤销。</div>
-                <div>5. 有冲突/跳过的行不用在网页上照着手改：点「导出预检结果」，Excel 里带「判定」「原因」两列，改完整份重新上传即可。</div>
-              </div>
-            </el-alert>
-
-            <!-- 第 2 步：预检结果 -->
-            <template v-if="previewData">
-              <div class="upd-cards">
-                <div class="upd-card is-update">
-                  <span class="num">{{ fmtNum(previewData.counts.update) }}</span><span class="lbl">将更新</span>
-                </div>
-                <div class="upd-card">
-                  <span class="num">{{ fmtNum(previewData.counts.same) }}</span><span class="lbl">与库一致</span>
-                </div>
-                <div class="upd-card is-warn">
-                  <span class="num">{{ fmtNum(previewData.counts.conflict) }}</span><span class="lbl">有冲突</span>
-                </div>
-                <div class="upd-card is-bad">
-                  <span class="num">{{ fmtNum(previewData.counts.skipped) }}</span><span class="lbl">跳过</span>
-                </div>
-                <div class="upd-card is-muted">
-                  <span class="num">{{ fmtNum(previewData.counts.newPerson) }}</span><span class="lbl">未在系统中</span>
-                </div>
-              </div>
-
-              <el-radio-group v-model="updRowGroup" class="upd-group-switch">
-                <el-radio-button value="update">将更新</el-radio-button>
-                <el-radio-button value="conflict">有冲突</el-radio-button>
-                <el-radio-button value="skipped">跳过</el-radio-button>
-                <el-radio-button value="newPerson">未在系统中</el-radio-button>
-              </el-radio-group>
-
-              <!-- 冲突/跳过几百条时网页上看不完也改不完：导成 Excel 改完整份回传 -->
-              <div class="upd-export-bar">
-                <el-button size="small" :loading="exportingBatchId === previewData.batchId" @click="exportBatch(previewData)">
-                  <el-icon><Download /></el-icon>导出预检结果（Excel）
-                </el-button>
-                <span class="upd-file-hint">含「行号 / 判定 / 原因」三列，重新上传时自动忽略；改完整份再预检即可</span>
-              </div>
-
-              <!-- 将更新：把 changes 逐格摊开成「字段：旧 → 新」，ignored 单独灰字说明为什么不改 -->
-              <el-table v-if="updRowGroup === 'update'" :data="previewData.updateRows" size="small" max-height="460">
-                <el-table-column prop="rowNo" label="行号" width="72" />
-                <el-table-column prop="name" label="姓名" width="100" />
-                <el-table-column prop="idCard" label="身份证号" width="180" />
-                <el-table-column label="差异（旧 → 新）" min-width="360">
-                  <template #default="{ row }">
-                    <div v-for="c in row.changes" :key="c.field" class="upd-diff">
-                      <span class="upd-diff-label">{{ c.label }}</span>
-                      <span class="upd-diff-old">{{ c.oldValue || '（空）' }}</span>
-                      <span class="upd-diff-arrow">→</span>
-                      <span class="upd-diff-new">{{ c.newValue || '（空）' }}</span>
-                    </div>
-                    <div v-for="g in row.ignored" :key="'ig-' + g.field" class="upd-diff is-ignored">
-                      不更新（需到对应模块改）：{{ g.label }}：{{ g.oldValue || '（空）' }} → {{ g.newValue || '（空）' }}
-                    </div>
-                  </template>
-                </el-table-column>
-                <template #empty><el-empty description="没有可更新的行" :image-size="60" /></template>
-              </el-table>
-
-              <!-- 冲突 / 跳过 / 未在系统中：只有原因，没有差异可看 -->
-              <el-table v-else :data="updRowsOfGroup" size="small" max-height="460">
-                <el-table-column prop="rowNo" label="行号" width="72" />
-                <el-table-column prop="name" label="姓名" width="120" />
-                <el-table-column prop="idCard" label="身份证号" width="200" />
-                <el-table-column label="原因" min-width="320">
-                  <template #default="{ row }">
-                    <span v-if="updRowGroup === 'newPerson'" class="upd-muted">
-                      系统里没有这个身份证号，本导入不新增人员，请用「数据导入」录入
-                    </span>
-                    <span v-else>{{ row.reason }}</span>
-                  </template>
-                </el-table-column>
-                <template #empty><el-empty description="这一类没有数据" :image-size="60" /></template>
-              </el-table>
-
-              <div v-if="updGroupTruncated" class="upd-truncated">
-                只显示前 500 行，实际共 {{ fmtNum(updGroupCount) }} 条（上方数字是完整数量，执行时按整批处理）。
-              </div>
-
-              <!-- 字段勾选：白名单之外的列即使表里有值也不会写库 -->
-              <div class="upd-fields">
-                <div class="upd-fields-title">这次要更新哪些字段</div>
-                <el-checkbox-group v-model="updForm.fields">
-                  <el-checkbox v-for="f in UPDATE_FIELD_LIST" :key="f.key" :value="f.key">{{ f.label }}</el-checkbox>
-                </el-checkbox-group>
-                <div v-if="!updForm.fields.length" class="upd-hint is-bad">至少要选一个要更新的字段</div>
-                <div v-else class="upd-hint">没勾的字段即使表里有新值也不会写库。</div>
-                <el-input
-                  v-model="updForm.reason"
-                  maxlength="100"
-                  show-word-limit
-                  placeholder="本次更新的原因（可选，会记进变更记录，例如：2026 年低保复核后更新联系电话）"
-                  style="max-width: 560px; margin-top: 10px"
-                />
-              </div>
-
-              <div class="upd-apply">
-                <el-button
-                  v-if="auth.hasPermission('excel:import')"
-                  type="primary"
-                  :loading="applying"
-                  :disabled="!updForm.fields.length || !!applyResult"
-                  @click="doApplyUpdate"
-                >
-                  {{ applyResult ? '本批次已执行' : `确认更新 ${fmtNum(previewData.counts.update)} 条` }}
-                </el-button>
-                <span class="upd-hint">更新会直接覆盖库里现有的值，请先核对上面的差异。</span>
-              </div>
-
-              <!-- 执行结果 -->
-              <div v-if="applyResult" class="upd-result">
-                <div class="upd-result-title">
-                  本次更新结果
-                  <el-tag size="small" type="success">已写入变更记录</el-tag>
-                </div>
-                <div class="upd-stats">
-                  <div class="upd-stat"><span class="num is-ok">{{ fmtNum(applyResult.updated) }}</span><span class="lbl">更新成功</span></div>
-                  <div class="upd-stat"><span class="num">{{ fmtNum(applyResult.lockSkipped) }}</span><span class="lbl">预检后被改过，跳过</span></div>
-                  <div class="upd-stat"><span class="num is-bad">{{ fmtNum(applyResult.failed.length) }}</span><span class="lbl">失败</span></div>
-                </div>
-                <el-table v-if="applyResult.failed.length" :data="applyResult.failed" size="small" max-height="240">
-                  <el-table-column prop="name" label="姓名" width="120" />
-                  <el-table-column prop="reason" label="失败原因" min-width="320" />
-                </el-table>
-                <div class="upd-hint">
-                  撤销请在下方批次列表里找这一批（批次 {{ previewData.batchNo }}）。
-                </div>
-              </div>
-            </template>
-          </div>
-
-          <!-- 第 3 步：批次历史（常驻，不单独占一步） -->
-          <div class="card-title" style="margin-top: 24px">更新导入批次记录</div>
-          <el-table :data="updBatches" v-loading="updBatchesLoading" size="small">
-            <el-table-column prop="batchNo" label="批次号" min-width="150" show-overflow-tooltip />
-            <el-table-column prop="fileName" label="文件名" min-width="180" show-overflow-tooltip />
-            <el-table-column prop="totalRows" label="总行数" width="90">
-              <template #default="{ row }">{{ fmtNum(row.totalRows) }}</template>
-            </el-table-column>
-            <el-table-column label="将更新/一致/冲突/跳过" width="180">
-              <template #default="{ row }">
-                {{ fmtNum(row.updateCount) }} / {{ fmtNum(row.sameCount) }} / {{ fmtNum(row.conflictCount) }} / {{ fmtNum(row.skippedCount) }}
-              </template>
-            </el-table-column>
-            <el-table-column label="实际更新" width="110">
-              <template #default="{ row }">
-                <span>{{ fmtNum(row.updatedCount) }}</span>
-                <div v-if="row.lockSkipped" class="upd-muted">另 {{ fmtNum(row.lockSkipped) }} 条跳过</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="100">
-              <template #default="{ row }">
-                <el-tag size="small" :type="updStatusTag(row.status)">{{ updStatusLabel(row.status) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="operatorName" label="操作人" width="100" />
-            <el-table-column prop="createdAt" label="预检时间" width="170" />
-            <el-table-column label="操作" width="200" fixed="right">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" :loading="exportingBatchId === row.id" @click="exportBatch(row)">
-                  导出结果
-                </el-button>
-                <el-button
-                  v-if="canUndoUpdate(row)"
-                  link
-                  type="warning"
-                  size="small"
-                  :loading="undoingId === row.id"
-                  @click="undoUpdateBatch(row)"
-                >
-                  撤销
-                </el-button>
-                <span v-else-if="row.status === 'APPLIED'" class="upd-muted">已过 30 天撤销期</span>
-                <span v-else class="upd-muted">—</span>
-              </template>
-            </el-table-column>
-            <template #empty><el-empty description="暂无更新导入批次" :image-size="60" /></template>
-          </el-table>
-          <div v-if="updBatchPage.total > updBatchPage.pageSize" class="upd-pager">
-            <el-pagination
-              v-model:current-page="updBatchPage.page"
-              :page-size="updBatchPage.pageSize"
-              :total="updBatchPage.total"
-              layout="total, prev, pager, next"
-              @current-change="loadUpdateBatches"
-            />
-          </div>
-        </el-tab-pane>
 
         <!-- 导出 -->
         <el-tab-pane label="数据导出" name="export">
@@ -518,7 +495,7 @@ import { saveBlobAsDownload } from '@/utils/blobDownload';
 const auth = useAuthStore();
 
 /**
- * ===== 更新导入的常量（集中在这里，别散成魔法字符串）=====
+ * ===== 名单更新与打标签的常量（集中在这里，别散成魔法字符串）=====
  *
  * 可更新字段白名单：**必须与后端 import-update 的白名单逐字一致**。
  * 多传一个后端会拒整批（400），少传则用户以为改了其实没改——两种都是静默出错。
@@ -550,7 +527,7 @@ const loading = ref(false);
 const exportLoading = ref(false);
 const exporting = ref(false);
 const tasks = ref<any[]>([]);
-/** 名单打标签 + 三类专项台账，合并成一张任务记录表（用「类型」列区分） */
+/** 旧版名单打标签 + 三类专项台账；新版合并导入走 updBatches，本表保留历史任务 */
 const kgAllTasks = ref<any[]>([]);
 const kgLoading = ref(false);
 const exportTasks = ref<any[]>([]);
@@ -622,7 +599,7 @@ async function doImport(options: any) {
   }
 }
 
-/** ===== 重点人群导入：两种模式（名单打标签 / 专项台账）===== */
+/** ===== 重点人群与信息更新：两种模式（名单更新与打标签 / 专项台账）===== */
 const kgMode = ref<'list' | 'special'>('list');
 
 /** ===== 专项台账导入（残疾人 / 特困供养 / 低保） ===== */
@@ -631,7 +608,7 @@ const spForm = reactive({ type: 'disability' });
 const spResult = ref<any>(null);
 const currentSpecial = computed(() => specialTypes.value.find((t) => t.type === spForm.type) || null);
 
-/** 重点人群导入涉及的全部 task_type：名单 + 三类专项，用于合并任务记录 */
+/** 历史导入任务的全部 task_type：旧版名单 + 三类专项，用于合并任务记录 */
 const KG_TASK_TYPES = ['KEY_GROUP', ...SPECIAL_TASK_TYPES] as const;
 
 function onSpecialTypeChange() {
@@ -680,13 +657,16 @@ async function doImportSpecial(options: any) {
   }
 }
 
-/** ===== 重点人群名单导入 ===== */
+/** ===== 重点人群类别词典 / 合并导入的默认项 ===== */
 const kgTypes = ref<any[]>([]);
-const kgForm = reactive({ defaultCode: '', applyMode: 'ACTIVE' });
-const kgResult = ref<any>(null);
-const kgTypeText = computed(() => kgTypes.value.map((t: any) => t.label).join('、'));
+/** 合并导入的标签默认项：改这里会清掉当前预检，必须重新预检（批次计划里已固化当时的标签） */
+const mergeForm = reactive({ defaultCode: '', applyMode: 'ACTIVE' });
+function onMergeSettingsChange() {
+  previewData.value = null;
+  applyResult.value = null;
+}
 
-/** 结果卡片状态文案（与任务记录表保持一致） */
+/** 结果卡片状态文案（专项台账用，与任务记录表保持一致） */
 function kgStatusText(s: string) {
   if (s === 'SUCCESS') return '全部成功';
   if (s === 'FAILED') return '导入失败';
@@ -706,45 +686,15 @@ async function loadKgTypes() {
   } catch { kgTypes.value = []; }
 }
 
-async function downloadKeyGroupTemplate() {
-  const res: any = await excelApi.keyGroupTemplate();
-  await saveBlobAsDownload(res.data, 'keygroup_import_template.xlsx');
-}
-
-async function doImportKeyGroup(options: any) {
-  const fd = new FormData();
-  fd.append('file', options.file);
-  fd.append('batchNo', `KG${Date.now()}`);
-  if (kgForm.defaultCode) fd.append('defaultCode', kgForm.defaultCode);
-  fd.append('applyMode', kgForm.applyMode);
-  loading.value = true;
-  try {
-    const res: any = await excelApi.importKeyGroup(fd);
-    kgResult.value = res.data;
-    const d = res.data;
-    ElMessage.success({
-      message: `匹配 ${d.matched} 人，新增标签 ${d.tagged} 条${d.skipped ? `，跳过 ${d.skipped} 条` : ''}${d.fail ? `，失败 ${d.fail} 条` : ''}`,
-      duration: 4000,
-    });
-    loadTasks();
-    loadKgTasks();
-  } catch {
-    loadTasks();
-    loadKgTasks();
-  } finally {
-    loading.value = false;
-  }
-}
-
 async function downloadTemplate() {
   const res: any = await excelApi.template();
   await saveBlobAsDownload(res.data, 'population_import_template.xlsx');
 }
 
-/** 更新导入专用模板（9 列）：只摆出能从这条通道改的字段，免得误以为家庭编号也能改 */
+/** 合并导入模板（13 列）：联系字段 + 重点人群标签列，一份名单两用 */
 async function downloadUpdateTemplate() {
   const res: any = await excelApi.updateTemplate();
-  await saveBlobAsDownload(res.data, 'update_import_template.xlsx');
+  await saveBlobAsDownload(res.data, 'keygroup_update_template.xlsx');
 }
 
 /**
@@ -772,7 +722,7 @@ async function loadTasks() {
 }
 
 /**
- * 重点人群导入任务记录：名单打标签 + 三类专项台账合并成一张表。
+ * 历史导入任务记录：旧版名单打标签 + 三类专项台账合并成一张表。
  * 后端按单个 task_type 过滤，因此按类型分别拉取后合并（页面每开一次 4 个请求，可接受）。
  */
 async function loadKgTasks() {
@@ -829,7 +779,7 @@ async function downloadExport(row: any) {
 }
 
 /**
- * ===== 更新导入：按身份证号匹配已有档案，只改白名单字段 =====
+ * ===== 名单更新与打标签：按身份证号匹配已有档案，更新白名单字段 + 重点人群标签 =====
  *
  * 现场拿回来的是「重新核对过的名单」，而 `/excel/import` 只做新增（身份证已存在就整行失败），
  * 几千行手改不现实。所以这里走「预检 → 确认 → 落库」三步：
@@ -844,6 +794,19 @@ interface UpdateFieldDiff {
   oldValue: string;
   newValue: string;
 }
+interface UpdateTagAdd {
+  tagId: number;
+  name: string;
+  code: string;
+  status: 'ACTIVE' | 'PENDING';
+  effectDate: string | null;
+  basis: string;
+}
+interface UpdateTagSkip {
+  tagId?: number;
+  name: string;
+  reason: string;
+}
 interface UpdatePreviewRow {
   rowNo: number;
   personId: number;
@@ -853,6 +816,10 @@ interface UpdatePreviewRow {
   changes: UpdateFieldDiff[];
   /** 表里有值但不在白名单里（如姓名、家庭编号），只能去对应模块改 */
   ignored: UpdateFieldDiff[];
+  /** 合并导入：这一行会新增的重点人群标签 */
+  tagAdds: UpdateTagAdd[];
+  /** 合并导入：不打的标签与原因（已持有/互斥/人员已迁出死亡/同批重复） */
+  tagSkips: UpdateTagSkip[];
 }
 interface UpdateReasonRow {
   rowNo: number;
@@ -870,7 +837,16 @@ interface UpdatePreview {
   batchNo: string;
   fileName: string;
   total: number;
-  counts: { update: number; same: number; conflict: number; skipped: number; newPerson: number };
+  counts: {
+    update: number;
+    same: number;
+    conflict: number;
+    skipped: number;
+    newPerson: number;
+    tagAdd: number;
+    tagSkip: number;
+    tagRows: number;
+  };
   updateRows: UpdatePreviewRow[];
   conflictRows: UpdateReasonRow[];
   skippedRows: UpdateReasonRow[];
@@ -880,6 +856,10 @@ interface UpdatePreview {
 interface UpdateApplyResult {
   batchId: number;
   updated: number;
+  /** 本批次实际新增的标签关联数 */
+  tagged: number;
+  /** 执行时按当前状态跳过的标签数（预检后被人改过/停用/已存在/互斥） */
+  tagSkipped: number;
   lockSkipped: number;
   failed: Array<{ personId: number; name: string; reason: string }>;
 }
@@ -894,8 +874,14 @@ const previewing = ref(false);
 const applying = ref(false);
 /** 预检结果分组：一次只渲染一组，四张表（各 500 行）同时进 DOM 没必要 */
 const updRowGroup = ref<'update' | 'conflict' | 'skipped' | 'newPerson'>('update');
-/** 默认全选 6 个字段：用户上传核对过的名单，通常就是这几列都要覆盖 */
-const updForm = reactive({ fields: Object.keys(UPDATE_FIELDS), reason: '' });
+/** 默认全选 6 个字段；applyTags 默认执行本批次的重点人群标签 */
+const updForm = reactive({ fields: Object.keys(UPDATE_FIELDS), reason: '', applyTags: true });
+/** 有字段可更、或有标签可打时才允许执行（纯标签批次可以一个字段都不选） */
+const updCanApply = computed(() => {
+  const p = previewData.value;
+  if (!p) return false;
+  return updForm.fields.length > 0 || (updForm.applyTags && p.counts.tagAdd > 0);
+});
 const updBatches = ref<any[]>([]);
 const updBatchesLoading = ref(false);
 const undoingId = ref<number | null>(null);
@@ -966,6 +952,8 @@ function parseDbTime(v: any): number {
 async function doPreviewUpdate(options: any) {
   const fd = new FormData();
   fd.append('file', options.file);
+  if (mergeForm.defaultCode) fd.append('defaultCode', mergeForm.defaultCode);
+  fd.append('applyMode', mergeForm.applyMode);
   // 不传 batchNo：批次号由后端生成并在响应里回传，前端自造一个反而容易在重试时撞号
   previewing.value = true;
   // 换文件重来，上一次的执行结果不再对应当前预检
@@ -977,9 +965,10 @@ async function doPreviewUpdate(options: any) {
     // 每次预检都恢复全选：上一批手工取消的勾选不该悄悄带到新名单上
     updForm.fields = Object.keys(UPDATE_FIELDS);
     updForm.reason = '';
+    updForm.applyTags = true;
     const c = res.data.counts;
     ElMessage.success({
-      message: `预检完成：将更新 ${fmtNum(c.update)} 条，与库一致 ${fmtNum(c.same)} 条，冲突 ${fmtNum(c.conflict)} 条，跳过 ${fmtNum(c.skipped)} 条`,
+      message: `预检完成：将更新 ${fmtNum(c.update)} 条，与库一致 ${fmtNum(c.same)} 条，冲突 ${fmtNum(c.conflict)} 条，跳过 ${fmtNum(c.skipped)} 条；标签将新增 ${fmtNum(c.tagAdd)} 条，跳过 ${fmtNum(c.tagSkip)} 条`,
       duration: 5000,
     });
     loadUpdateBatches();
@@ -999,17 +988,21 @@ async function doPreviewUpdate(options: any) {
 async function doApplyUpdate() {
   const p = previewData.value;
   if (!p) return;
-  if (!updForm.fields.length) {
-    ElMessage.warning('至少要选一个要更新的字段');
+  if (!updForm.fields.length && !(updForm.applyTags && p.counts.tagAdd)) {
+    ElMessage.warning('至少要选一个要更新的字段，或勾选执行重点人群标签');
     return;
   }
   const fieldText = updForm.fields.map((k) => UPDATE_FIELDS[k] || k).join('、');
+  const fieldPart = updForm.fields.length
+    ? `更新 ${updForm.fields.length} 个字段（${fieldText}）`
+    : '不更新联系字段';
+  const tagPart = updForm.applyTags && p.counts.tagAdd ? `，并新增 ${fmtNum(p.counts.tagAdd)} 条重点人群标签` : '';
   try {
     await ElMessageBox.confirm(
-      `将更新 ${fmtNum(p.counts.update)} 条人员档案的 ${updForm.fields.length} 个字段（${fieldText}）。` +
-        `更新会写入变更记录，30 天内可在下方批次列表里撤销。\n\n` +
-        `注意：更新直接覆盖库里现有的值，撤销也只能回到「本次导入前」的样子；` +
-        `预检之后又被人手工改过的格子，撤销时会跳过不动。`,
+      `将对 ${fmtNum(p.counts.update)} 条人员档案：${fieldPart}${tagPart}。` +
+        `字段更新与标签都会写入变更记录，30 天内可在下方批次列表里撤销。\n\n` +
+        `注意：字段更新直接覆盖库里现有的值，撤销也只能回到「本次导入前」的样子；` +
+        `预检之后又被人手工改过的字段/标签，撤销时会跳过不动。标签只新增，不会自动替换已有互斥标签。`,
       '确认更新正式档案',
       { type: 'warning', confirmButtonText: '确认更新', cancelButtonText: '再看看' }
     );
@@ -1021,11 +1014,14 @@ async function doApplyUpdate() {
     const res: any = await excelApi.applyImportUpdate({
       batchId: p.batchId,
       fields: updForm.fields,
+      applyTags: updForm.applyTags,
       reason: updForm.reason || undefined,
     });
     applyResult.value = res.data;
     const d = res.data;
     const extra = [
+      d.tagged ? `新增标签 ${fmtNum(d.tagged)} 条` : '',
+      d.tagSkipped ? `${fmtNum(d.tagSkipped)} 条标签按当前状态跳过` : '',
       d.lockSkipped ? `${fmtNum(d.lockSkipped)} 条因预检后被别人改过而跳过` : '',
       d.failed?.length ? `${fmtNum(d.failed.length)} 条失败` : '',
     ]
@@ -1044,7 +1040,7 @@ async function doApplyUpdate() {
 async function undoUpdateBatch(row: any) {
   try {
     await ElMessageBox.confirm(
-      '撤销会把这些人的这些字段改回导入前的值；如果某格在那之后又被人改过，那一格会跳过不动。',
+      '撤销会把这些人的这些字段改回导入前的值，并移除这次新增的重点人群标签；如果某格在那之后又被人改过，那一格会跳过不动。',
       '撤销这次更新',
       { type: 'warning', confirmButtonText: '确认撤销', cancelButtonText: '取消' }
     );
@@ -1056,7 +1052,7 @@ async function undoUpdateBatch(row: any) {
     const res: any = await excelApi.undoImportUpdate(row.id);
     const d = res.data || {};
     ElMessage.success({
-      message: `已撤销：恢复 ${fmtNum(d.restored)} 条${d.skipped ? `，${fmtNum(d.skipped)} 条因之后被改过而跳过` : ''}`,
+      message: `已撤销：恢复 ${fmtNum(d.restored)} 条${d.tagsRemoved ? `，移除标签 ${fmtNum(d.tagsRemoved)} 条` : ''}${d.skipped ? `，${fmtNum(d.skipped)} 条因之后被改过而跳过` : ''}`,
       duration: 5000,
     });
     loadUpdateBatches();
@@ -1127,7 +1123,7 @@ onMounted(() => {
 .kgs-item.is-ok .num { color: var(--color-success); }
 .kgs-item.is-bad .num { color: var(--color-danger); }
 .kg-result-ops { display: flex; gap: 8px; }
-/* 更新导入：预检计数卡 */
+/* 名单更新与打标签：预检计数卡 */
 .upd-file-hint { font-size: var(--font-size-sm); color: var(--color-text-secondary); }
 .upd-cards { display: flex; flex-wrap: wrap; gap: 14px; margin: 18px 0 14px; }
 .upd-card {
@@ -1161,6 +1157,7 @@ onMounted(() => {
   border-radius: var(--radius-button);
 }
 .upd-fields-title { font-size: var(--font-size-base); font-weight: 600; margin-bottom: 10px; }
+.upd-tag-apply { margin-top: 8px; }
 .upd-hint { font-size: var(--font-size-sm); color: var(--color-text-secondary); }
 .upd-hint.is-bad { color: var(--color-danger); }
 .upd-apply { display: flex; align-items: center; gap: 12px; margin-top: 18px; }

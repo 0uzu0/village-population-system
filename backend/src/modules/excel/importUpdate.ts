@@ -7,8 +7,9 @@ import { writeAudit } from '../../middleware/audit';
 import { requirePermission } from '../../middleware/rbac';
 import { validateIdCard } from '../../utils/idcard';
 import { normalizeRelation } from '../../utils/relation';
-import { STATUS_LABELS } from '../../utils/personStatus';
+import { STATUS_LABELS, isActiveStatus } from '../../utils/personStatus';
 import { formatDate } from '../../utils/date';
+import { isPopulationTagCode } from '../../utils/populationTags';
 import ExcelJS from 'exceljs';
 import {
   upload,
@@ -17,10 +18,16 @@ import {
   UPDATE_REQUIRED_COLUMNS,
   safeUnlink,
   WRITE_CHUNK,
+  loadKeyGroupTagDict,
+  resolveTagEntries,
+  type KgTagEntry,
 } from './shared';
 
 /**
- * 批量「更新导入」：按身份证号匹配已有档案，只改白名单列。
+ * 批量「重点人群与信息更新」导入：按身份证号匹配已有档案，更新白名单字段 + 打重点人群标签。
+ *
+ * v2.9.1 起把原「重点人群名单导入」并进本通道：同一份名单可以同时改手机号/地址/村庄/网格
+ * 和打党员、退役军人、低保等标签；旧的 5 列名单模板、9 列更新模板仍可读。
  *
  * 与同目录 importPerson.ts 的分工：
  *   - importPerson 只做**新增**，身份证号已存在就整行失败（禁止覆盖，避免误把
@@ -45,6 +52,10 @@ import {
  *   5. **家庭编号/与户主关系/人员状态只报差异不写库**：前两个要动 family_member
  *      关系表（走家庭模块），人员状态有「批量改状态」入口（带撤销），从 Excel
  *      直接改会绕过这些入口的一致性校验。
+ *   6. **标签只增不替**。发现同一互斥组已有标签时跳过并说明原因，不自动顶掉已有标签
+ *      （自动替换会让撤销要还原被停用的旧标签，用户也很难从预检里看出谁被摘了）。
+ *      只打标签的行在身份证为空时可按「系统内唯一姓名」匹配，与旧名单导入保持一致；
+ *      但只要该行带任何联系字段，就必须填身份证号，避免按姓名改错人。
  */
 
 const router = Router();
@@ -84,6 +95,24 @@ interface FieldDiff {
   newValue: string;
 }
 
+/** 预检算出来、执行时要写入的一条重点人群标签 */
+interface TagAdd {
+  tagId: number;
+  name: string;
+  code: string;
+  /** 直接生效 / 待审核（由 applyMode + 标签的 need_audit 决定） */
+  status: 'ACTIVE' | 'PENDING';
+  effectDate: string | null;
+  basis: string;
+}
+
+/** 这条标签这次不打的原因（已存在 / 互斥 / 人员已迁出死亡 / 同一批重复） */
+interface TagSkip {
+  tagId?: number;
+  name: string;
+  reason: string;
+}
+
 /** 单个字段的落库值与展示值。网格存 id（raw）但要给用户看编号（text）。 */
 interface FieldValue {
   raw: string | number | null;
@@ -110,6 +139,10 @@ interface PlanRow {
   target: Record<string, FieldValue>;
   /** changes 里各字段的原值（写变更记录与撤销快照用） */
   before: Record<string, FieldValue>;
+  /** 这一行要新增的重点人群标签（与字段更新同一批、同一事务执行） */
+  tagAdds: TagAdd[];
+  /** 不打的标签与原因（已存在 / 互斥 / 人员已迁出死亡 / 同一批重复） */
+  tagSkips: TagSkip[];
 }
 
 const normCard = (v: unknown): string =>
@@ -149,17 +182,19 @@ interface PersonRow {
   row_version: number;
 }
 
+const PERSON_SELECT = `SELECT p.id, p.person_no, p.id_card, p.name, p.gender, p.birth_date, p.phone, p.phone_backup,
+              p.hukou_address, p.live_address, p.village, p.grid_id, p.relation, p.status, p.row_version,
+              g.grid_no, f.family_no
+         FROM person p
+         LEFT JOIN grid g ON g.id = p.grid_id
+         LEFT JOIN family f ON f.id = p.family_id`;
+
 async function loadPersonsByCards(cards: string[]): Promise<Map<string, PersonRow>> {
   const map = new Map<string, PersonRow>();
   for (let i = 0; i < cards.length; i += WRITE_CHUNK) {
     const chunk = cards.slice(i, i + WRITE_CHUNK);
     const rows = await query<PersonRow>(
-      `SELECT p.id, p.person_no, p.id_card, p.name, p.gender, p.birth_date, p.phone, p.phone_backup,
-              p.hukou_address, p.live_address, p.village, p.grid_id, p.relation, p.status, p.row_version,
-              g.grid_no, f.family_no
-         FROM person p
-         LEFT JOIN grid g ON g.id = p.grid_id
-         LEFT JOIN family f ON f.id = p.family_id
+      `${PERSON_SELECT}
         WHERE p.id_card IN (${chunk.map(() => '?').join(', ')})`,
       chunk
     );
@@ -171,18 +206,206 @@ async function loadPersonsByCards(cards: string[]): Promise<Map<string, PersonRo
   return map;
 }
 
+async function loadPersonsByIds(ids: number[]): Promise<Map<number, PersonRow>> {
+  const map = new Map<number, PersonRow>();
+  for (let i = 0; i < ids.length; i += WRITE_CHUNK) {
+    const chunk = ids.slice(i, i + WRITE_CHUNK);
+    const rows = await query<PersonRow>(`${PERSON_SELECT} WHERE p.id IN (${chunk.map(() => '?').join(', ')})`, chunk);
+    for (const row of rows as any[]) map.set(Number(row.id), row as PersonRow);
+  }
+  return map;
+}
+
+interface PersonNameIndex {
+  /** 姓名在系统内唯一时才放这里（用于没有身份证的旧名单，避免张冠李戴） */
+  byUniqueName: Map<string, PersonRow>;
+  nameCounts: Map<string, number>;
+}
+
 /**
- * 判定一行：身份校验 → 网格解析 → 逐字段比差异。
+ * 无身份证的旧名单按姓名匹配。只查询文件里出现过的姓名，计数后仅对「唯一」的姓名取完整档案；
+ * 同名多条时 nameCounts > 1，由判定逻辑要求补身份证号。
+ */
+async function loadNameIndex(names: string[]): Promise<PersonNameIndex> {
+  const uniqueNames = [...new Set(names)];
+  const nameCounts = new Map<string, number>();
+  const oneIdByName = new Map<string, number>();
+  for (let i = 0; i < uniqueNames.length; i += WRITE_CHUNK) {
+    const chunk = uniqueNames.slice(i, i + WRITE_CHUNK);
+    const rows = await query<{ id: number; name: string }>(
+      `SELECT id, name FROM person WHERE name IN (${chunk.map(() => '?').join(', ')})`,
+      chunk
+    );
+    for (const r of rows as any[]) {
+      const n = String(r.name);
+      nameCounts.set(n, (nameCounts.get(n) || 0) + 1);
+      oneIdByName.set(n, Number(r.id));
+    }
+  }
+  const ids: number[] = [];
+  for (const [name, cnt] of nameCounts) {
+    if (cnt === 1) ids.push(oneIdByName.get(name)!);
+  }
+  const byId = await loadPersonsByIds(ids);
+  const byUniqueName = new Map<string, PersonRow>();
+  for (const [name, cnt] of nameCounts) {
+    if (cnt !== 1) continue;
+    const p = byId.get(oneIdByName.get(name)!);
+    if (p) byUniqueName.set(name, p);
+  }
+  return { byUniqueName, nameCounts };
+}
+
+interface PersonTagLink {
+  linkId: number;
+  tagId: number;
+  status: string;
+  expireDate: string | null;
+}
+
+/** 一次性载入 ACTIVE/PENDING 标签关联：预检判断「已存在 / 互斥」用，避免逐行查库 */
+async function loadPersonTagLinks(): Promise<Map<number, PersonTagLink[]>> {
+  const rows = await query<any>(
+    "SELECT id, person_id, tag_id, status, expire_date FROM person_tag WHERE status IN ('ACTIVE','PENDING')"
+  );
+  const map = new Map<number, PersonTagLink[]>();
+  for (const r of rows) {
+    const pid = Number(r.person_id);
+    if (!map.has(pid)) map.set(pid, []);
+    map.get(pid)!.push({
+      linkId: Number(r.id),
+      tagId: Number(r.tag_id),
+      status: String(r.status),
+      expireDate: r.expire_date ?? null,
+    });
+  }
+  return map;
+}
+
+interface JudgeContext {
+  personsByCard: Map<string, PersonRow>;
+  nameIndex: PersonNameIndex;
+  gridMap: Map<string, number>;
+  tagDict: Map<string, KgTagEntry>;
+  tagById: Map<number, KgTagEntry>;
+  tagLinks: Map<number, PersonTagLink[]>;
+  /** 本文件里已经计划写入的 personId:tagId，防止同一人同一标签被相邻行重复写 */
+  plannedTags: Set<string>;
+  seenCards: Map<string, number>;
+  seenPersons: Map<number, number>;
+  defaultCode: string | null;
+  applyMode: 'ACTIVE' | 'AUDIT';
+  batchNo: string;
+}
+
+/**
+ * 把一行里的「人员类别」解析成将要写入的标签。
+ *
+ * 与旧 /import-key-group 的差异：旧通道只打标签，本通道还要改字段，所以
+ * 标签解析失败时整行按冲突处理，不让「字段改了、标签没打」这种半截结果静默落库。
+ * 互斥策略也更保守：发现已有互斥标签时跳过本标签并说明原因，**不自动顶掉**已有标签
+ * （自动替换会让撤销需要还原被停用的旧标签，且用户很难从预检里看出谁被摘了）。
+ */
+export function resolveRowTags(
+  row: Record<string, any>,
+  person: PersonRow,
+  ctx: JudgeContext
+): { adds: TagAdd[]; skips: TagSkip[]; error?: string } {
+  const tagText = normText(row['人员类别']);
+  let defs: KgTagEntry[] = [];
+  if (tagText) {
+    const { defs: found, unknown } = resolveTagEntries(tagText, ctx.tagDict);
+    if (unknown.length) {
+      return { adds: [], skips: [], error: `无法识别的人员类别：${unknown.join('、')}（可填标签名称或编码）` };
+    }
+    defs = found;
+  } else if (ctx.defaultCode) {
+    const d = ctx.tagDict.get(String(ctx.defaultCode).trim().toLowerCase());
+    if (!d) return { adds: [], skips: [], error: `默认类别「${ctx.defaultCode}」不是有效的标签名称或编码` };
+    defs = [d];
+  }
+  if (!defs.length) return { adds: [], skips: [] };
+
+  const disabled = defs.find((d) => !d.enabled);
+  if (disabled) {
+    return { adds: [], skips: [], error: `标签「${disabled.name}」已停用，请先在人口标签中启用` };
+  }
+
+  // 同一批里同一互斥组只留优先级最高的一枚（并列保留先出现的）
+  const winners: KgTagEntry[] = [];
+  const bestByGroup = new Map<string, KgTagEntry>();
+  for (const d of defs) {
+    if (!d.exclusiveGroup) {
+      winners.push(d);
+      continue;
+    }
+    const cur = bestByGroup.get(d.exclusiveGroup);
+    if (!cur) {
+      bestByGroup.set(d.exclusiveGroup, d);
+      winners.push(d);
+    } else if (d.exclusivePriority < cur.exclusivePriority) {
+      const at = winners.indexOf(cur);
+      if (at >= 0) winners[at] = d;
+      bestByGroup.set(d.exclusiveGroup, d);
+    }
+  }
+  const winnerIds = new Set(winners.map((d) => d.id));
+  const adds: TagAdd[] = [];
+  const skips: TagSkip[] = [];
+  for (const d of defs) {
+    if (winnerIds.has(d.id)) continue;
+    const win = d.exclusiveGroup ? bestByGroup.get(d.exclusiveGroup) : undefined;
+    skips.push({ tagId: d.id, name: d.name, reason: `同一批里「${win?.name || '其它标签'}」优先，本条未打` });
+  }
+
+  const existing = ctx.tagLinks.get(person.id) || [];
+  const active = existing.filter((l) => l.status === 'ACTIVE');
+  const effectText = normText(row['生效日期']);
+  const effectDate = /^\d{4}-\d{2}-\d{2}$/.test(effectText) ? effectText : null;
+  const basis = normText(row['依据/备注']) || `重点人群名单导入（批次 ${ctx.batchNo}）`;
+
+  for (const d of winners) {
+    if (isPopulationTagCode(d.code) && !isActiveStatus(String(person.status))) {
+      skips.push({ tagId: d.id, name: d.name, reason: '人员已迁出/死亡，人口归属标签按口径跳过' });
+      continue;
+    }
+    if (existing.some((l) => l.tagId === d.id)) {
+      skips.push({ tagId: d.id, name: d.name, reason: '人员已持有该标签' });
+      continue;
+    }
+    const key = `${person.id}:${d.id}`;
+    if (ctx.plannedTags.has(key)) {
+      skips.push({ tagId: d.id, name: d.name, reason: '文件中已出现过同一人同一标签' });
+      continue;
+    }
+    if (d.exclusiveGroup) {
+      const peerTag = active
+        .map((l) => ctx.tagById.get(l.tagId))
+        .find((t) => t && t.exclusiveGroup === d.exclusiveGroup && t.id !== d.id);
+      if (peerTag) {
+        skips.push({ tagId: d.id, name: d.name, reason: `与已有标签「${peerTag.name}」互斥，未自动替换` });
+        continue;
+      }
+    }
+    ctx.plannedTags.add(key);
+    adds.push({
+      tagId: d.id,
+      name: d.name,
+      code: d.code,
+      status: ctx.applyMode === 'AUDIT' && d.needAudit ? 'PENDING' : 'ACTIVE',
+      effectDate,
+      basis,
+    });
+  }
+  return { adds, skips };
+}
+
+/**
+ * 判定一行：身份校验 → 网格解析 → 逐字段比差异 → 重点人群标签。
  * 返回的 PlanRow 同时是预检明细与执行计划的来源（执行时不再读文件，
  * 上传的临时文件在预检结束就删了）。
  */
-function judgeRow(
-  row: Record<string, any>,
-  rowNo: number,
-  persons: Map<string, PersonRow>,
-  gridMap: Map<string, number>,
-  seenCards: Map<string, number>
-): PlanRow {
+function judgeRow(row: Record<string, any>, rowNo: number, ctx: JudgeContext): PlanRow {
   const name = normText(row['姓名']);
   const cardText = normCard(row['身份证号']);
   const base: PlanRow = {
@@ -195,33 +418,70 @@ function judgeRow(
     ignored: [],
     target: {},
     before: {},
+    tagAdds: [],
+    tagSkips: [],
   };
 
-  if (!cardText) {
-    return { ...base, reason: '身份证号为空，无法匹配档案' };
-  }
-  const check = validateIdCard(cardText);
-  if (!check.valid) {
-    return { ...base, reason: `身份证号不合法：${check.message || '格式错误'}` };
-  }
-  const card = check.normalized || cardText;
-  const firstRowNo = seenCards.get(card);
-  if (firstRowNo) {
-    // 同一份文件里出现两次同一人：后一条多半是复制粘贴残留，直接跳过，不猜哪条对
-    return { ...base, idCard: card, reason: `文件中第 ${firstRowNo} 行已出现过同一身份证号` };
-  }
-  seenCards.set(card, rowNo);
+  let person: PersonRow | undefined;
+  let planCard = cardText;
 
-  const person = persons.get(card);
-  if (!person) {
-    return { ...base, idCard: card, action: 'NEW', reason: '系统中没有此人，本通道不新增，请用「数据导入」' };
+  if (cardText) {
+    const check = validateIdCard(cardText);
+    if (!check.valid) {
+      return { ...base, reason: `身份证号不合法：${check.message || '格式错误'}` };
+    }
+    const card = check.normalized || cardText;
+    planCard = card;
+    const firstRowNo = ctx.seenCards.get(card);
+    if (firstRowNo) {
+      // 同一份文件里出现两次同一人：后一条多半是复制粘贴残留，直接跳过，不猜哪条对
+      return { ...base, idCard: card, reason: `文件中第 ${firstRowNo} 行已出现过同一身份证号` };
+    }
+    ctx.seenCards.set(card, rowNo);
+
+    person = ctx.personsByCard.get(card);
+    if (!person) {
+      return { ...base, idCard: card, action: 'NEW', reason: '系统中没有此人，本通道不新增，请用「数据导入」' };
+    }
+  } else {
+    // 无身份证只允许「纯打标签」：要改手机号/地址必须先能确认是谁
+    const hasContact = UPDATABLE_FIELDS.some((f) => normText(row[f.column]));
+    if (hasContact) {
+      return { ...base, reason: '身份证号为空，无法更新联系信息；仅打标签的行可按唯一姓名匹配' };
+    }
+    if (!name) return { ...base, reason: '姓名和身份证号都为空' };
+    if (!normText(row['人员类别']) && !ctx.defaultCode) {
+      return { ...base, reason: '未填写人员类别，且未选择默认类别' };
+    }
+    const cnt = ctx.nameIndex.nameCounts.get(name) || 0;
+    if (cnt !== 1) {
+      return {
+        ...base,
+        reason: cnt ? `姓名「${name}」在系统中存在 ${cnt} 条同名记录，请补填身份证号` : `系统内未找到姓名「${name}」的人员`,
+      };
+    }
+    person = ctx.nameIndex.byUniqueName.get(name);
+    if (!person) return { ...base, reason: `系统内未找到姓名「${name}」的人员` };
+    planCard = person.id_card || '';
   }
+
+  const firstPersonRow = ctx.seenPersons.get(person.id);
+  if (firstPersonRow) {
+    return {
+      ...base,
+      idCard: planCard,
+      personId: person.id,
+      personNo: person.person_no,
+      reason: `文件中第 ${firstPersonRow} 行已出现过同一人员`,
+    };
+  }
+  ctx.seenPersons.set(person.id, rowNo);
 
   // ===== 身份字段：只校验，永不更新 =====
   if (name && name !== normText(person.name)) {
     return {
       ...base,
-      idCard: card,
+      idCard: planCard,
       action: 'CONFLICT',
       personId: person.id,
       personNo: person.person_no,
@@ -234,7 +494,7 @@ function judgeRow(
     if (!gender) {
       return {
         ...base,
-        idCard: card,
+        idCard: planCard,
         action: 'CONFLICT',
         personId: person.id,
         personNo: person.person_no,
@@ -244,7 +504,7 @@ function judgeRow(
     if (gender !== person.gender) {
       return {
         ...base,
-        idCard: card,
+        idCard: planCard,
         action: 'CONFLICT',
         personId: person.id,
         personNo: person.person_no,
@@ -256,7 +516,7 @@ function judgeRow(
   if (birthText && birthText !== formatDate(person.birth_date)) {
     return {
       ...base,
-      idCard: card,
+      idCard: planCard,
       action: 'CONFLICT',
       personId: person.id,
       personNo: person.person_no,
@@ -268,11 +528,11 @@ function judgeRow(
   const gridText = normText(row['网格编号']);
   let targetGridId: number | null = null;
   if (gridText) {
-    const found = gridMap.get(gridText);
+    const found = ctx.gridMap.get(gridText);
     if (found == null) {
       return {
         ...base,
-        idCard: card,
+        idCard: planCard,
         action: 'CONFLICT',
         personId: person.id,
         personNo: person.person_no,
@@ -284,8 +544,9 @@ function judgeRow(
 
   const plan: PlanRow = {
     ...base,
+    name: name || person.name,
     action: 'SAME',
-    idCard: card,
+    idCard: planCard,
     personId: person.id,
     personNo: person.person_no,
     rowVersion: person.row_version,
@@ -344,7 +605,15 @@ function judgeRow(
     }
   }
 
-  if (plan.changes.length) plan.action = 'UPDATE';
+  // ===== 重点人群标签 =====
+  const tagRes = resolveRowTags(row, person, ctx);
+  if (tagRes.error) {
+    return { ...plan, action: 'CONFLICT', changes: [], tagAdds: [], tagSkips: [], reason: tagRes.error };
+  }
+  plan.tagAdds = tagRes.adds;
+  plan.tagSkips = tagRes.skips;
+
+  if (plan.changes.length || plan.tagAdds.length) plan.action = 'UPDATE';
   return plan;
 }
 
@@ -359,6 +628,8 @@ function toPreviewRow(plan: PlanRow) {
     reason: plan.reason ?? '',
     changes: plan.changes,
     ignored: plan.ignored,
+    tagAdds: plan.tagAdds ?? [],
+    tagSkips: plan.tagSkips ?? [],
   };
 }
 
@@ -399,14 +670,31 @@ router.post(
   upload.single('file'),
   async (req: Request, res: Response) => {
     if (!req.file) return fail(res, '请上传 Excel 文件');
-    const batchNo = (req.body.batchNo as string) || `UPD${Date.now()}`;
+    const form = z
+      .object({
+        batchNo: z.string().optional(),
+        defaultCode: z.string().nullable().optional(),
+        applyMode: z.enum(['ACTIVE', 'AUDIT']).default('ACTIVE'),
+      })
+      .parse({
+        batchNo: req.body.batchNo,
+        defaultCode: req.body.defaultCode || null,
+        applyMode: req.body.applyMode || 'ACTIVE',
+      });
+    const batchNo = form.batchNo || `UPD${Date.now()}`;
+    const defaultCode = (form.defaultCode || '').trim() || null;
 
     const existed = await queryOne<any>('SELECT id FROM excel_update_batch WHERE batch_no = ?', [batchNo]);
     if (existed) throw new AppError('该批次已预检过，请勿重复上传', 409, 'DUPLICATE_BATCH');
 
     let rows: Record<string, any>[];
     try {
-      rows = await readRowsByColumns(req.file.path, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS);
+      rows = await readRowsByColumns(req.file.path, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS, {
+        // 合并导入要兼容 5 列旧名单 / 9 列旧更新 / 13 列新模板：两列（姓名、身份证号）对得上就按表头读
+        minHeaderMatches: 2,
+        // 5 列旧名单缺「性别/手机号」等列；严格模式让缺列按空处理，避免按位置读到「人员类别」
+        strictHeader: true,
+      });
     } catch (err) {
       safeUnlink(req.file.path);
       throw err;
@@ -420,18 +708,49 @@ router.post(
     // 先把文件里的身份证号归一化去重，再一次性载入库中对应的人
     const cards: string[] = [];
     const seen = new Set<string>();
+    const nameOnlyNames: string[] = [];
     for (const row of rows) {
-      const check = validateIdCard(normCard(row['身份证号']));
+      const cardText = normCard(row['身份证号']);
+      if (!cardText) {
+        const n = normText(row['姓名']);
+        if (n) nameOnlyNames.push(n);
+        continue;
+      }
+      const check = validateIdCard(cardText);
       if (!check.valid) continue;
-      const card = check.normalized || normCard(row['身份证号']);
+      const card = check.normalized || cardText;
       if (seen.has(card)) continue;
       seen.add(card);
       cards.push(card);
     }
-    const persons = await loadPersonsByCards(cards);
+    const personsByCard = await loadPersonsByCards(cards);
+    const nameIndex = await loadNameIndex(nameOnlyNames);
+
+    // 标签词典与现有标签关联一次性载入：预检不逐行查库
+    const tagDict = await loadKeyGroupTagDict();
+    if (defaultCode && !tagDict.get(defaultCode.toLowerCase())) {
+      throw new AppError(`默认类别「${defaultCode}」不是有效的标签名称或编码`, 400, 'INVALID_DEFAULT_CATEGORY');
+    }
+    const tagById = new Map<number, KgTagEntry>([...tagDict.values()].map((d) => [d.id, d]));
+    const tagLinks = await loadPersonTagLinks();
 
     const seenCards = new Map<string, number>();
-    const plan: PlanRow[] = rows.map((row, i) => judgeRow(row, i + 2, persons, gridMap, seenCards));
+    const seenPersons = new Map<number, number>();
+    const ctx: JudgeContext = {
+      personsByCard,
+      nameIndex,
+      gridMap,
+      tagDict,
+      tagById,
+      tagLinks,
+      plannedTags: new Set<string>(),
+      seenCards,
+      seenPersons,
+      defaultCode,
+      applyMode: form.applyMode,
+      batchNo,
+    };
+    const plan: PlanRow[] = rows.map((row, i) => judgeRow(row, i + 2, ctx));
 
     const counts = {
       update: plan.filter((p) => p.action === 'UPDATE').length,
@@ -439,12 +758,16 @@ router.post(
       conflict: plan.filter((p) => p.action === 'CONFLICT').length,
       skipped: plan.filter((p) => p.action === 'SKIPPED').length,
       newPerson: plan.filter((p) => p.action === 'NEW').length,
+      tagAdd: plan.reduce((n, p) => n + p.tagAdds.length, 0),
+      tagSkip: plan.reduce((n, p) => n + p.tagSkips.length, 0),
+      tagRows: plan.filter((p) => p.tagAdds.length > 0).length,
     };
 
     const result = await execute(
       `INSERT INTO excel_update_batch
-         (batch_no, file_name, total_rows, update_count, same_count, conflict_count, skipped_count, new_count, plan_json, status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREVIEW', ?)`,
+         (batch_no, file_name, total_rows, update_count, same_count, conflict_count, skipped_count, new_count,
+          tag_added_count, plan_json, status, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREVIEW', ?)`,
       [
         batchNo,
         req.file.originalname,
@@ -454,6 +777,7 @@ router.post(
         counts.conflict,
         counts.skipped,
         counts.newPerson,
+        counts.tagAdd,
         JSON.stringify(plan),
         req.user!.id,
       ]
@@ -469,6 +793,8 @@ router.post(
         fileName: req.file.originalname,
         total: plan.length,
         counts,
+        defaultCode,
+        applyMode: form.applyMode,
         updateRows: pick('UPDATE').slice(0, PREVIEW_PAGE_SIZE),
         conflictRows: pick('CONFLICT').slice(0, PREVIEW_PAGE_SIZE),
         skippedRows: pick('SKIPPED').slice(0, PREVIEW_PAGE_SIZE),
@@ -480,7 +806,7 @@ router.post(
           newPerson: counts.newPerson > PREVIEW_PAGE_SIZE,
         },
       },
-      `预检完成：可更新 ${counts.update} 条，与库一致 ${counts.same} 条，冲突 ${counts.conflict} 条，跳过 ${counts.skipped} 条，未在系统中 ${counts.newPerson} 条`
+      `预检完成：可更新 ${counts.update} 条，与库一致 ${counts.same} 条，冲突 ${counts.conflict} 条，跳过 ${counts.skipped} 条，未在系统中 ${counts.newPerson} 条；标签：将新增 ${counts.tagAdd} 条，跳过 ${counts.tagSkip} 条`
     );
   }
 );
@@ -489,7 +815,10 @@ router.post(
 
 const applySchema = z.object({
   batchId: z.number().int().positive(),
-  fields: z.array(z.string()).min(1, '至少要选一个要更新的字段'),
+  /** 可更新字段；可以为空（只打标签的批次） */
+  fields: z.array(z.string()).default([]),
+  /** 是否执行本批次的重点人群标签（默认执行；用户可取消勾选只更新字段） */
+  applyTags: z.boolean().default(true),
   reason: z.string().max(200).optional(),
 });
 
@@ -501,6 +830,21 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
   }
   const fields = Array.from(new Set(body.fields));
   const userId = req.user!.id;
+  if (!fields.length && !body.applyTags) {
+    throw new AppError('至少要选择要更新的字段，或勾选执行重点人群标签', 400, 'NOTHING_TO_APPLY');
+  }
+  // 先在锁外做一次轻量校验：这类「没东西可执行」的错误不能把 PREVIEW 批次打成 FAILED
+  const preBatch = await queryOne<any>('SELECT id, status, plan_json FROM excel_update_batch WHERE id = ?', [
+    body.batchId,
+  ]);
+  if (!preBatch) throw new AppError('批次不存在', 404, 'BATCH_NOT_FOUND');
+  if (preBatch.status !== 'PREVIEW') {
+    throw new AppError(`批次状态为「${preBatch.status}」，只有「待执行」的批次可以执行`, 409, 'BATCH_NOT_PREVIEW');
+  }
+  const prePlan: PlanRow[] = JSON.parse(preBatch.plan_json || '[]');
+  if (!fields.length && body.applyTags && !prePlan.some((p) => (p.tagAdds?.length ?? 0) > 0)) {
+    throw new AppError('本批次没有可执行的标签，请至少选择一个要更新的字段', 400, 'NOTHING_TO_APPLY');
+  }
 
   const token = await acquireLock(body.batchId);
   try {
@@ -512,20 +856,63 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
 
     const plan: PlanRow[] = JSON.parse(batch.plan_json || '[]');
     const targets = plan.filter((p) => p.action === 'UPDATE' && p.personId && p.rowVersion != null);
+    if (!fields.length && body.applyTags && !targets.some((p) => (p.tagAdds?.length ?? 0) > 0)) {
+      throw new AppError('本批次没有可执行的标签，请至少选择一个要更新的字段', 400, 'NOTHING_TO_APPLY');
+    }
     const reasonText = `批量更新导入 ${batch.batch_no}${body.reason ? `：${body.reason}` : ''}`;
+    // 执行时重新读标签定义：预检之后标签可能被停用/删除，不能只信 plan_json
+    const tagDict = await loadKeyGroupTagDict();
+    const tagById = new Map<number, KgTagEntry>([...tagDict.values()].map((d) => [d.id, d]));
 
     const result = await withTransaction(async (conn) => {
       let updated = 0;
+      let tagged = 0;
+      let tagSkipped = 0;
       let lockSkipped = 0;
       const failed: { personId: number; name: string; reason: string }[] = [];
 
       for (const row of targets) {
         // 只写「本次勾选的字段」里确实有差异的那些列
         const writeFields = row.changes.map((c) => c.field).filter((f) => fields.includes(f));
-        if (!writeFields.length) continue;
+        const tagTargets = body.applyTags ? row.tagAdds || [] : [];
+        if (!writeFields.length && !tagTargets.length) continue;
         // targets 已过滤掉缺 personId/rowVersion 的行，这里取断言后的值给驱动
         const personId = row.personId as number;
         const rowVersion = row.rowVersion as number;
+
+        // 预检之后标签状态可能被人改过：执行前按当前 ACTIVE/PENDING 关联再判一次
+        const writableTags: TagAdd[] = [];
+        let links: { id: number; tag_id: number; status: string }[] = [];
+        if (tagTargets.length) {
+          const [linkRows] = (await conn.query(
+            "SELECT id, tag_id, status FROM person_tag WHERE person_id = ? AND status IN ('ACTIVE','PENDING')",
+            [personId]
+          )) as any[];
+          links = (linkRows || []) as { id: number; tag_id: number; status: string }[];
+          for (const t of tagTargets) {
+            const def = tagById.get(Number(t.tagId));
+            if (!def || !def.enabled) {
+              tagSkipped++;
+              continue;
+            }
+            if (links.some((l) => Number(l.tag_id) === Number(t.tagId))) {
+              tagSkipped++;
+              continue;
+            }
+            if (def.exclusiveGroup) {
+              const peer = links
+                .filter((l) => l.status === 'ACTIVE' && Number(l.tag_id) !== Number(t.tagId))
+                .map((l) => tagById.get(Number(l.tag_id)))
+                .find((d) => d && d.exclusiveGroup === def.exclusiveGroup);
+              if (peer) {
+                tagSkipped++;
+                continue;
+              }
+            }
+            writableTags.push(t);
+          }
+        }
+        if (!writeFields.length && !writableTags.length) continue;
 
         const sets: string[] = [];
         const setParams: any[] = [];
@@ -540,9 +927,9 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
           afterJson[field] = row.target[field];
         }
 
+        const setClause = [...sets, 'row_version = row_version + 1', 'updated_by = ?', 'updated_at = NOW()'].join(', ');
         const [r] = await conn.execute(
-          `UPDATE person SET ${sets.join(', ')}, row_version = row_version + 1, updated_by = ?, updated_at = NOW()
-            WHERE id = ? AND row_version = ?`,
+          `UPDATE person SET ${setClause} WHERE id = ? AND row_version = ?`,
           [...setParams, userId, personId, rowVersion]
         );
         if (((r as any).affectedRows ?? 0) === 0) {
@@ -558,9 +945,35 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
             [personId, field, row.before[field].text, row.target[field].text, reasonText, userId]
           );
         }
+
+        const tagBackup: { linkId: number; tagId: number; name: string; status: string }[] = [];
+        for (const t of writableTags) {
+          const [ins] = (await conn.execute(
+            `INSERT INTO person_tag (person_id, tag_id, effect_date, status, basis, created_by)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [personId, t.tagId, t.effectDate, t.status, t.basis, userId]
+          )) as any[];
+          const linkId = Number((ins as any)?.insertId ?? 0);
+          links.push({ id: linkId, tag_id: t.tagId, status: t.status });
+          tagBackup.push({ linkId, tagId: t.tagId, name: t.name, status: t.status });
+          await conn.execute(
+            `INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id, remark)
+             VALUES ('PERSON', ?, ?, 'ADD', ?, ?)`,
+            [personId, t.tagId, userId, reasonText]
+          );
+          tagged++;
+        }
+        if (tagBackup.length) {
+          await conn.execute(
+            `INSERT INTO person_change_log (person_id, field_name, new_value, change_type, reason, operator_id)
+             VALUES (?, 'tags', ?, 'TAG', ?, ?)`,
+            [personId, tagBackup.map((t) => t.name).join('、').slice(0, 200), `${reasonText}：添加标签`, userId]
+          );
+        }
+
         await conn.execute(
-          `INSERT INTO excel_update_backup (batch_id, person_id, row_no, fields_json, before_json, after_json)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO excel_update_backup (batch_id, person_id, row_no, fields_json, before_json, after_json, tags_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [
             body.batchId,
             personId,
@@ -568,16 +981,17 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
             JSON.stringify(writeFields),
             JSON.stringify(beforeJson),
             JSON.stringify(afterJson),
+            JSON.stringify(tagBackup),
           ]
         );
         updated++;
       }
 
       await conn.execute(
-        `UPDATE excel_update_batch SET status = 'APPLIED', updated_count = ?, lock_skipped = ?, fields_json = ?, applied_at = NOW() WHERE id = ?`,
-        [updated, lockSkipped, JSON.stringify(fields), body.batchId]
+        `UPDATE excel_update_batch SET status = 'APPLIED', updated_count = ?, lock_skipped = ?, fields_json = ?, tag_added_count = ?, applied_at = NOW() WHERE id = ?`,
+        [updated, lockSkipped, JSON.stringify(fields), tagged, body.batchId]
       );
-      return { updated, lockSkipped, failed };
+      return { updated, tagged, tagSkipped, lockSkipped, failed };
     });
 
     await writeAudit({
@@ -588,7 +1002,10 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
         batchNo: batch.batch_no,
         batchId: body.batchId,
         fields,
+        applyTags: body.applyTags,
         updated: result.updated,
+        tagged: result.tagged,
+        tagSkipped: result.tagSkipped,
         lockSkipped: result.lockSkipped,
       },
       ip: req.ip,
@@ -597,7 +1014,7 @@ router.post('/import-update/apply', requirePermission('excel:import'), async (re
     return ok(
       res,
       { batchId: body.batchId, ...result },
-      `已更新 ${result.updated} 条${result.lockSkipped ? `，${result.lockSkipped} 条因预检后已被修改而跳过` : ''}`
+      `已更新 ${result.updated} 条${result.tagged ? `（新增标签 ${result.tagged} 条）` : ''}${result.tagSkipped ? `，${result.tagSkipped} 条标签按当前状态跳过` : ''}${result.lockSkipped ? `，${result.lockSkipped} 条因预检后已被修改而跳过` : ''}`
     );
   } catch (err) {
     // 整批回滚后把状态标成 FAILED，避免它一直挂在「待执行」让人重复点
@@ -635,11 +1052,18 @@ router.post('/import-update/:id/undo', requirePermission('excel:import'), async 
     const result = await withTransaction(async (conn) => {
       let restored = 0;
       let skipped = 0;
+      let tagsRemoved = 0;
       for (const bk of backups) {
         const fields: string[] = JSON.parse(bk.fields_json || '[]');
         const before = JSON.parse(bk.before_json || '{}') as Record<string, FieldValue>;
         const after = JSON.parse(bk.after_json || '{}') as Record<string, FieldValue>;
-        let touched = 0;
+        const tagBackup = JSON.parse(bk.tags_json || '[]') as {
+          linkId: number;
+          tagId: number;
+          name: string;
+          status: string;
+        }[];
+        let touched = false;
 
         for (const field of fields) {
           // 白名单外的字段一律不碰（plan/backup 是历史数据，可能来自旧版本或被人改过）
@@ -657,7 +1081,39 @@ router.post('/import-update/:id/undo', requirePermission('excel:import'), async 
              VALUES (?, ?, ?, ?, 'UPDATE', ?, ?)`,
             [bk.person_id, field, after[field].text, before[field].text, reasonText, userId]
           );
-          touched++;
+          touched = true;
+        }
+
+        // 标签：只停用「本批次插入、且现在仍是当时那个状态」的关联。
+        // 期间被审核通过（PENDING→ACTIVE）或被手工改过的标签跳过，不覆盖后续操作。
+        const removedNames: string[] = [];
+        for (const t of tagBackup) {
+          if (!t.linkId) continue;
+          const [r] = await conn.execute(
+            `UPDATE person_tag SET status = 'INACTIVE', expire_date = CURDATE()
+              WHERE id = ? AND person_id = ? AND status = ?`,
+            [t.linkId, bk.person_id, t.status]
+          );
+          if (((r as any).affectedRows ?? 0) === 0) continue;
+          await conn.execute(
+            `INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id, remark)
+             VALUES ('PERSON', ?, ?, 'REMOVE', ?, ?)`,
+            [bk.person_id, t.tagId, userId, reasonText]
+          );
+          removedNames.push(t.name);
+          tagsRemoved++;
+          touched = true;
+        }
+        if (removedNames.length) {
+          await conn.execute(
+            `UPDATE person SET row_version = row_version + 1, updated_by = ?, updated_at = NOW() WHERE id = ?`,
+            [userId, bk.person_id]
+          );
+          await conn.execute(
+            `INSERT INTO person_change_log (person_id, field_name, new_value, change_type, reason, operator_id)
+             VALUES (?, 'tags', ?, 'TAG', ?, ?)`,
+            [bk.person_id, removedNames.join('、').slice(0, 200), `${reasonText}：移除标签`, userId]
+          );
         }
 
         if (touched) restored++;
@@ -665,21 +1121,27 @@ router.post('/import-update/:id/undo', requirePermission('excel:import'), async 
       }
 
       await conn.execute(`UPDATE excel_update_batch SET status = 'UNDONE', undone_at = NOW() WHERE id = ?`, [batchId]);
-      return { restored, skipped };
+      return { restored, skipped, tagsRemoved };
     });
 
     await writeAudit({
       userId,
       username: req.user!.username,
       action: 'excel:import-update:undo',
-      request: { batchNo: batch.batch_no, batchId, restored: result.restored, skipped: result.skipped },
+      request: {
+        batchNo: batch.batch_no,
+        batchId,
+        restored: result.restored,
+        skipped: result.skipped,
+        tagsRemoved: result.tagsRemoved,
+      },
       ip: req.ip,
     });
 
     return ok(
       res,
       { batchId, ...result },
-      `已还原 ${result.restored} 条${result.skipped ? `，${result.skipped} 条因之后被改过而跳过` : ''}`
+      `已还原 ${result.restored} 条${result.tagsRemoved ? `（移除标签 ${result.tagsRemoved} 条）` : ''}${result.skipped ? `，${result.skipped} 条因之后被改过而跳过` : ''}`
     );
   } finally {
     await releaseLock(batchId, token).catch(() => undefined);
@@ -748,7 +1210,9 @@ export function buildUpdatePreviewWorkbook(plan: PlanRow[]): ExcelJS.Workbook {
   ];
   [
     ['行号 / 判定 / 原因', '本系统加的附注，重新上传时自动忽略，不用删。'],
-    ['只改这 6 列', `只有 ${UPDATABLE_FIELDS.map((f) => f.label).join('、')} 能从「更新导入」写进档案。`],
+    ['字段更新', `只有 ${UPDATABLE_FIELDS.map((f) => f.label).join('、')} 能从「更新导入」写进档案。`],
+    ['人员类别', '填标签名称、编码或常见别名，多个用逗号分隔；空则按上传页面的「默认类别」处理，没有默认类别就不打标签。'],
+    ['依据/备注 / 生效日期', '写入标签关联；生效日期格式 YYYY-MM-DD，留空则不设。'],
     ['空单元格', '留空表示「这项没核对」，不会把库里已有的值清空。'],
     ['判定 = 冲突 / 跳过', '按「原因」改对后，整份文件重新上传预检即可。'],
     ['判定 = 未在系统中', '这批人库里还没有，请走「数据导入」新增，本通道只更新不新增。'],
@@ -828,6 +1292,7 @@ router.get('/import-update/batches', requirePermission('excel:import'), async (r
     skippedCount: r.skipped_count,
     newCount: r.new_count,
     updatedCount: r.updated_count,
+    tagAddedCount: r.tag_added_count ?? 0,
     lockSkipped: r.lock_skipped,
     status: r.status,
     createdAt: r.created_at,

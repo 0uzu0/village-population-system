@@ -375,12 +375,12 @@ async function loadPhotos() {
         const p = list[cursor];
         cursor += 1;
         try {
-          const resp: any = await request.get(`/files/${p.id}/thumb`, { responseType: 'blob' });
+          const resp: any = await request.get(`/files/${p.id}/thumb`, { responseType: 'blob', silent: true } as any);
           photoThumbUrls.value[p.id] = URL.createObjectURL(resp.data as Blob);
         } catch {
           // 没有缩略图（懒生成失败/非图片）退回原片，再失败只跳过这一张
           try {
-            const full: any = await request.get(`/files/${p.id}`, { responseType: 'blob' });
+            const full: any = await request.get(`/files/${p.id}`, { responseType: 'blob', silent: true } as any);
             photoThumbUrls.value[p.id] = URL.createObjectURL(full.data as Blob);
           } catch { /* 单张取不到不影响其余照片，也不该把整页变成错误 */ }
         }
@@ -401,7 +401,7 @@ function viewerSrc(p: any): string | undefined {
 async function ensureFullImage(p: any) {
   if (photoUrls.value[p.id]) return;
   try {
-    const resp: any = await request.get(`/files/${p.id}`, { responseType: 'blob' });
+    const resp: any = await request.get(`/files/${p.id}`, { responseType: 'blob', silent: true } as any);
     photoUrls.value[p.id] = URL.createObjectURL(resp.data as Blob);
   } catch {
     // 取不到原片就停在缩略图上（viewerSrc 的兜底），不打断预览

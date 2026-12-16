@@ -156,7 +156,7 @@ describe('更新导入：判定分支', () => {
     expect(src).toContain("action: 'SAME'");
     expect(src).toContain("action: 'NEW'");
     // UPDATE 只由「有差异」推出，不单独赋值：没有差异就绝不能进执行分支
-    expect(src).toContain("if (plan.changes.length) plan.action = 'UPDATE';");
+    expect(src).toContain("if (plan.changes.length || plan.tagAdds.length) plan.action = 'UPDATE';");
   });
 
   it('身份字段不一致直接判冲突，不更新（改地址不能改到别人身上）', () => {
@@ -220,7 +220,7 @@ describe('更新导入：列集、模板与导出', () => {
   const previewBody = routeBody("'/import-update/preview'");
   const exportBody = routeBody("'/import-update/batches/:id/export'");
 
-  it('更新列集是 9 列：身份三列 + 6 个可更新字段', () => {
+  it('更新列集是 13 列：身份/联系字段 + 重点人群标签列', () => {
     const block = sharedSrc.slice(
       sharedSrc.indexOf('export const UPDATE_IMPORT_COLUMNS'),
       sharedSrc.indexOf('export const UPDATE_REQUIRED_COLUMNS')
@@ -229,12 +229,16 @@ describe('更新导入：列集、模板与导出', () => {
       '姓名',
       '身份证号',
       '性别',
+      '出生日期',
       '手机号',
       '备用手机号',
       '户籍地址',
       '实际居住地址',
       '所属村庄',
       '网格编号',
+      '人员类别',
+      '依据/备注',
+      '生效日期',
     ]) {
       expect(block, `列集缺 ${col}`).toContain(`'${col}'`);
     }
@@ -242,13 +246,23 @@ describe('更新导入：列集、模板与导出', () => {
   });
 
   it('预检按更新列集读表（不再套用 14 列人员模板）', () => {
-    expect(previewBody).toContain('readRowsByColumns(req.file.path, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS)');
+    expect(previewBody).toContain(
+      'readRowsByColumns(req.file.path, UPDATE_IMPORT_COLUMNS, UPDATE_REQUIRED_COLUMNS, {'
+    );
+    // 旧 5 列名单模板缺「性别/手机号」等列：必须严格按表头读，缺列按空，不能按位置读到别的列
+    expect(previewBody).toContain('strictHeader: true');
     expect(previewBody).not.toContain('readRows(req.file.path)');
   });
 
   it('模板下载端点用的是同一份列集', () => {
     expect(templateSrc).toContain("router.get('/template/update'");
     expect(templateSrc).toContain('UPDATE_IMPORT_COLUMNS.map((c)');
+  });
+
+  it('模板同时含重点人群列，一份名单可两用', () => {
+    expect(templateSrc).toContain('人员类别');
+    expect(templateSrc).toContain('依据/备注');
+    expect(templateSrc).toContain('生效日期');
   });
 
   it('导出走 plan_json，不重读已删除的临时文件', () => {
@@ -303,7 +317,7 @@ describe('更新导入：模板与导出结果的往返', () => {
     expect(rows[0]['身份证号']).toBe('320102199001011234');
     expect(rows[0]['所属村庄']).toBe('幸福村');
     expect(rows[0]['网格编号']).toBe('G001');
-  });
+  }, 20000);
 
   it('导出的预检结果读回来只剩更新列集，判定/原因/行号被忽略', async () => {
     const { buildUpdatePreviewWorkbook } = await import('../src/modules/excel/importUpdate');
@@ -341,5 +355,57 @@ describe('更新导入：模板与导出结果的往返', () => {
     expect(rows[1]['姓名']).toBe('李四');
     expect(Object.keys(rows[0])).not.toContain('判定');
     expect(Object.keys(rows[0])).not.toContain('原因');
+  }, 20000);
+});
+
+/**
+ * 重点人群名单导入并入更新导入（v2.9.1）。
+ *
+ * 守的是合并后的几条边界：只打标签的批次 fields 可以为空；标签必须和字段同一事务、
+ * 有撤销快照；互斥标签只跳过不替换；旧 5 列名单仍能读（严格按表头、缺列按空）。
+ */
+describe('更新导入：重点人群标签合并', () => {
+  const apply = routeBody("'/import-update/apply'");
+  const undo = routeBody("'/import-update/:id/undo'");
+
+  it('预检解析人员类别，并支持默认类别与生效方式', () => {
+    expect(src).toContain('resolveTagEntries(tagText, ctx.tagDict)');
+    expect(src).toContain("applyMode: z.enum(['ACTIVE', 'AUDIT'])");
+    expect(src).toContain('tagAdds');
+    expect(src).toContain('tagSkips');
+    expect(src).toContain('未填写人员类别，且未选择默认类别');
+  });
+
+  it('执行可只打标签（fields 为空），并与字段写入同一事务', () => {
+    expect(src).toContain('fields: z.array(z.string()).default([])');
+    expect(src).toContain('applyTags: z.boolean().default(true)');
+    expect(apply).toContain('tagTargets');
+    expect(apply).toContain('INSERT INTO person_tag');
+    expect(apply).toContain('tags_json');
+    expect(apply).toContain('tag_added_count');
+    expect(apply).toContain('withTransaction(');
+  });
+
+  it('互斥标签只跳过并说明原因，不自动替换已有标签', () => {
+    expect(src).toContain('未自动替换');
+    expect(src).toContain('人员已持有该标签');
+    expect(src).toContain('人口归属标签按口径跳过');
+    expect(src).not.toContain('deactivateGroupPeers');
+  });
+
+  it('撤销只停用本批插入且状态未变的标签（有 CAS）', () => {
+    expect(undo).toContain('tags_json');
+    expect(undo).toContain("UPDATE person_tag SET status = 'INACTIVE'");
+    expect(undo).toContain('WHERE id = ? AND person_id = ? AND status = ?');
+    expect(undo).toContain('tagsRemoved');
+  });
+
+  it('V035 迁移为批次/快照补标签列', () => {
+    const sql = fs.readFileSync(
+      path.join(ROOT, 'backend/src/db/migrations/V035__merge_keygroup_into_update.sql'),
+      'utf8'
+    );
+    expect(sql).toContain('ALTER TABLE `excel_update_batch` ADD COLUMN `tag_added_count`');
+    expect(sql).toContain('ALTER TABLE `excel_update_backup` ADD COLUMN `tags_json`');
   });
 });

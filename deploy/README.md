@@ -70,7 +70,7 @@ deploy/
 | 变量 | 默认 / 示例 | 说明 |
 |------|-------------|------|
 | `APP_IMAGE` | `ghcr.io/0uzu0/village-population-system` | 可选；覆盖镜像仓库地址时填 |
-| `VERSION` | 如 `2.9.0` | 镜像标签（不是 git 标签 `v2.9.0`）；生产固定为具体版本，不要长期用 `latest` |
+| `VERSION` | 如 `2.9.1` | 镜像标签（不是 git 标签 `v2.9.1`）；生产固定为具体版本，不要长期用 `latest` |
 | `HTTP_PORT` | `80` | 宿主机对外端口，映射到容器 8080 |
 | `DATA_DIR_HOST` | `./data` | 宿主机数据目录，挂到 `/app/data`，存放 `village.db` |
 | `UPLOAD_DIR_HOST` | `./uploads` | 宿主机上传目录，挂到 `/app/uploads`；升级时指向原附件目录就不会丢附件 |
@@ -102,15 +102,21 @@ deploy/
 - 库默认使用 `journal_mode=DELETE`：静止时目录里就是单个 `village.db`（事务进行中会短暂出现回滚日志文件，提交后自动消失，不生成常驻 `-wal`/`-shm`）。
   仍建议**整个 `DATA_DIR_HOST` 一起备份或迁移**；不要在 `vp-app` 运行时手工 `cp` 或编辑 `village.db`。
 - 单文件、单写入者，容器内进程内串行队列保证事务原子性；升级镜像不会清空它。
-- 容器以非 root 用户 `node`（uid 1000）运行，`DATA_DIR_HOST`、`UPLOAD_DIR_HOST` 必须对 uid 1000 可写：
-  宿主机目录**不存在或为空**时，Docker 首次挂载会按镜像内目录属主（`node`）创建；目录**已存在且属主是 root 等**时 Docker 不会改属主，
-  需先在宿主机执行 `sudo chown -R 1000:1000 <目录>`（或确认该目录对 uid 1000 可写）。
-  报 `SQLITE_CANTOPEN` / 上传失败时先看 `docker compose logs vp-app`，并核对目录属主与权限。
+- 容器以非 root 用户 `node`（uid 1000）运行，`DATA_DIR_HOST`、`UPLOAD_DIR_HOST`、`BACKUP_DIR_HOST` 必须对 uid 1000 可写。
+  **注意：Docker 自动创建缺失的 bind 目录时属主是 `root:root`，不会继承镜像里的 `node`**（只有 named volume 才会继承），
+  所以**首次部署直接 `docker compose up -d` 会因写不了 `village.db` 而报 `unable to open database file` / `SQLITE_CANTOPEN`**。
+  用 `./scripts/update.sh` 首次部署会自动建目录并 `chown -R 1000:1000`；手动启动前请先执行
+  `mkdir -p data uploads backups && sudo chown -R 1000:1000 data uploads backups`。
+  已有目录属主是 root 时同理。报 `SQLITE_CANTOPEN` / 上传失败时先看 `docker compose logs vp-app`，并核对目录属主与权限。
 
 ### 2. 附件（现场照片 / 合同扫描件）：宿主机 `UPLOAD_DIR_HOST`
 
 **存在宿主机上，就是一个普通目录**，默认 `deploy/uploads/`，由 `.env` 的 `UPLOAD_DIR_HOST` 决定
 （容器内固定为 `/app/uploads`）：
+
+> 旧附件若由 root 从旧栈复制过来，必须执行 `sudo chown -R 1000:1000 <UPLOAD_DIR_HOST>`：容器以 uid 1000 运行，
+> 目录要**可读**才能显示照片、**可写**才能继续上传；权限不足时详情页照片加载失败，日志会出现
+> `file-stream-failed`（`EACCES`）。单张照片失败不会阻断人员详情页，但照片会缺失。
 
 ```bash
 ls -lh uploads | head                 # 直接翻目录就能看到照片
@@ -184,7 +190,7 @@ uploads/
 ```bash
 cd deploy
 cp .env.example .env        # 编辑 .env：JWT_SECRET、ADMIN_INIT_PASSWORD、按需改目录与端口
-docker compose up -d        # 启动 vp-app（首次自动建 SQLite 库、跑迁移、创建管理员）
+./scripts/update.sh         # 首次部署/升级同一个入口：预检 .env → 建目录并 chown → 拉镜像 → 启动 → 等健康检查
 docker compose ps
 ./scripts/healthcheck.sh    # 容器状态 + GET /api/health
 ```
@@ -197,10 +203,14 @@ docker compose ps
   无需手动建库、导 SQL 或准备 MySQL。
 - **持久化**：数据库在宿主机 `DATA_DIR_HOST`（默认 `./data/village.db`）；**附件在 `UPLOAD_DIR_HOST`**
   （默认 `./uploads`）。升级镜像**不会**清空这两处。
-- **镜像版本**：生产环境请在 `.env` 中将 `VERSION` 固定为具体版本号（如 `2.9.0`），不要长期使用 `latest`。
+- **镜像版本**：生产环境请在 `.env` 中将 `VERSION` 固定为具体版本号（如 `2.9.1`），不要长期使用 `latest`。
 - **备份**：`scripts/backup.sh` 会同时备份 **SQLite 数据库与附件**，两份必须成对保存、成对恢复
   （附件的归属关系在数据库里，缺一份都会导致照片找不到主人或彻底丢失）。
   请把 `backups/` 同步到独立存储（另一台机器 / NAS / 移动硬盘）。
+- **备份目录权限**：若 `backup.sh` 报 `uid 1000` 无法写入备份目录，先 `sudo chown -R 1000:1000 <BACKUP_DIR_HOST>`；
+  再确认 `docker inspect vp-app --format '{{range .Mounts}}{{.Destination}} <- {{.Source}}{{"\n"}}{{end}}'`
+  里能看到 `/app/backups` 的挂载（没有就说明容器不是当前 compose 创建的，需 `docker compose up -d --force-recreate`）。
+  以 root 运行 `backup.sh` 会自动把备份根目录与新时间戳子目录交给 uid 1000。
 - **健康检查**：`GET /api/health` 返回 `{"status":"UP","time":"..."}`，不鉴权；`healthcheck.sh` 同时检查容器状态与 HTTP 探测。
 - **数据迁移脚本**：`migrate-mysql-to-sqlite.sh` 只在 2.8.x 旧栈升级时用一次；普通版本升级不要运行。
 
@@ -285,6 +295,8 @@ find uploads -name '2026-10-16-*' -exec cp {} ~/照片存档/ \;
 
 ### 同一部署结构内（2.9.x → 2.9.y，单容器 ↔ 单容器）
 
+> 2.9.0 → 2.9.1 是普通小版本：V035 只给更新导入批次/快照表加两列（自动迁移），无需重跑 MySQL 迁移；已完成 2.9.0 迁移的站点直接升级即可。
+
 ```bash
 cd deploy
 sed -i 's/^VERSION=.*/VERSION=2.9.1/' .env   # 目标版本写在 .env（不要带 v）
@@ -298,12 +310,15 @@ sed -i 's/^VERSION=.*/VERSION=2.9.1/' .env   # 目标版本写在 .env（不要�
 已有数据库时先自动执行 `backup.sh`（备份失败则中止）；检测到已有 `vp-app` 容器时把当前运行版本写入
 `deploy/.previous-version`，然后 `docker compose pull` → `docker compose up -d --force-recreate`，
 等待 `vp-app` 健康（`UPDATE_WAIT_SECONDS` 可调，默认 `120` 秒）。健康检查失败时会按 `.previous-version`
-自动回滚并**非零退出**。首次部署（还没有旧容器/旧库）自动跳过备份与回滚。
+自动回滚并**非零退出**。首次部署（还没有旧容器/旧库）自动跳过备份与回滚；
+脚本同样会创建 `DATA_DIR_HOST` / `UPLOAD_DIR_HOST` / `BACKUP_DIR_HOST` 并以 root 运行时 `chown -R 1000:1000`，
+所以**首次部署也建议直接用 `update.sh`**，不要绕过它手动 `docker compose up -d`。
 
 手动等价操作（**必须带 `--force-recreate`**，否则同 tag 重建/`VERSION=latest` 时可能不重建容器）：
 
 ```bash
-./scripts/backup.sh
+./scripts/backup.sh                          # 首次部署可跳过（尚无数据库）
+sudo chown -R 1000:1000 data uploads backups # bind 目录若由 Docker 自动创建，属主是 root
 sed -i 's/^VERSION=.*/VERSION=2.9.1/' .env
 docker compose pull
 docker compose up -d --force-recreate
@@ -327,6 +342,8 @@ docker compose up -d --force-recreate
 
 ### 从 2.8.x（三容器 + MySQL）升级到 2.9.0（单容器 + SQLite）
 
+> **已完成迁移的站点可跳过本节**：只要服务已由 `vp-app` 单容器提供、`village.db` 正常、旧 MySQL 已停，后续直接按普通小版本升级即可。
+
 这是**架构升级**，不能只换镜像；完整步骤、校验与回滚见 `docs/更新与回滚说明.md` 的 v2.9.0 小节。
 要点：
 
@@ -336,7 +353,11 @@ docker compose up -d --force-recreate
     **`UPLOAD_DIR_HOST` 必须指向原附件目录**（旧栈默认在 `data/uploads/`，仓库中为 `deploy/data/uploads/`，或旧 `.env` 的 `UPLOAD_DIR_HOST`；
    新默认 `./uploads` 是另一个空目录，不指过去会丢照片）；`DATA_DIR_HOST` 指向新的空数据目录。
    旧 `.env` 被新 `.env` 覆盖前先留一份（在部署目录中执行 `cp .env .env.old`，或记住旧备份目录的路径供 `--old-env` 使用）。
-3. `docker compose up -d` 启动新 `vp-app`（自动建 SQLite 库与表）。
+3. `./scripts/update.sh` 启动新 `vp-app`（首次部署同样适用：预检 `.env`、创建并 chown 三个目录、拉镜像、启动、等健康检查；自动建 SQLite 库与表）。
+   若手动 `docker compose up -d`，先 `mkdir -p` 三个目录并 `sudo chown -R 1000:1000 <DATA_DIR_HOST> <UPLOAD_DIR_HOST> <BACKUP_DIR_HOST>`。
+   **只复制 `scripts/` 不够**：必须把 `docker-compose.yml` 也换成 v2.9.0 单容器版本（旧 compose 仍是 `frontend/backend/mysql`，
+   `docker compose up -d` 会启动旧三容器而不是 `vp-app`，迁移会在 `db-verify` 处失败）。替换后先确认
+   `docker compose config --services` 只输出 `app`。
 4. 执行 `./scripts/migrate-mysql-to-sqlite.sh`：用新镜像起一次性容器跑 `/app/scripts/mysql-to-sqlite.mjs`，
    把仍在运行的旧 `vp-mysql` 导入新 SQLite。前提：旧 `vp-mysql` 在跑、新 `vp-app` 已启动并建好空库；
    脚本默认自动探测旧 `vp-mysql` 所在网络（旧栈为 `village-population_internal`）与库地址，凭据依次取环境变量、
@@ -367,6 +388,9 @@ docker compose up -d --force-recreate
 - 先看 `docker compose logs vp-app`：是目录不可写、磁盘满、还是迁移失败。
 - 目录权限：容器以非 root 用户 `node`（uid 1000）运行，确认 `DATA_DIR_HOST`、`UPLOAD_DIR_HOST`、`BACKUP_DIR_HOST`
   对该用户可写（容器内备份脚本要写 `/app/backups`）；已有目录用 `sudo chown -R 1000:1000 <目录>` 处理。
+  **新部署最常见的原因**是 Docker 自动创建了 bind 目录（属主 `root`），直接 `docker compose up -d` 就会报
+  `unable to open database file`：执行 `sudo chown -R 1000:1000 <三个目录>` 后
+  `docker compose up -d --force-recreate`；用 `./scripts/update.sh` 部署会自动处理。
 - 磁盘：`df -h`、`docker system df`；备份目录长期不清理也会占满磁盘。
 - 不要手工删 `village.db` 或 `schema_migrations` 记录。
 

@@ -62,26 +62,32 @@ export const IMPORT_COLUMNS = [
 export const KEYGROUP_COLUMNS = ['姓名', '身份证号', '人员类别', '依据/备注', '生效日期'];
 
 /**
- * 更新导入的列集：身份两列 + 性别（有就核、没有就不核）+ 6 个可更新字段。
+ * 更新导入的列集：身份列 + 6 个可更新字段 + 3 个重点人群名单列。
+ *
+ * v2.9.1 起「重点人群名单导入」并进这里：一份名单可以同时更新联系信息和打重点人群标签，
+ * 模板见 template.ts；旧的 9 列更新模板、5 列名单模板、14 列人员模板照样能读
+ * （按表头匹配，缺列按空处理）。
  *
  * 为什么不复用整张人员模板（IMPORT_COLUMNS 14 列）：更新导入只改 6 个字段，
- * 让用户按 14 列表填一遍再上传，等于把「家庭编号」「与户主关系」这些
- * 不能从这里改的列也摆出来，反而容易误以为可以改。
- * 兼容：14 列的旧模板文件照样能读——多出来的列会被忽略。
+ * 家庭编号/与户主关系/人员状态不能从这里改，摆出来只会让人误以为可以改。
  */
 export const UPDATE_IMPORT_COLUMNS = [
   '姓名',
   '身份证号',
   '性别',
+  '出生日期',
   '手机号',
   '备用手机号',
   '户籍地址',
   '实际居住地址',
   '所属村庄',
   '网格编号',
+  '人员类别',
+  '依据/备注',
+  '生效日期',
 ];
 
-/** 更新导入必填的两列（性别可缺，缺了就跳过性别一致性校验） */
+/** 更新导入必填的两列（性别/出生日期可缺，缺了就跳过一致性校验） */
 export const UPDATE_REQUIRED_COLUMNS = ['姓名', '身份证号'];
 
 /**
@@ -109,6 +115,10 @@ export interface KgTagEntry {
   name: string;
   enabled: boolean;
   needAudit: boolean;
+  /** 互斥组（null = 不参与互斥）；合并导入的预检要据此判断「会不会顶掉已有标签」 */
+  exclusiveGroup: string | null;
+  /** 组内优先级，越小越优先 */
+  exclusivePriority: number;
 }
 
 /**
@@ -117,7 +127,7 @@ export interface KgTagEntry {
  */
 export async function loadKeyGroupTagDict(): Promise<Map<string, KgTagEntry>> {
   const rows = await query<any>(
-    "SELECT id, code, name, alias, enabled, need_audit FROM tag_definition WHERE object_type = 'PERSON'"
+    "SELECT id, code, name, alias, enabled, need_audit, exclusive_group, exclusive_priority FROM tag_definition WHERE object_type = 'PERSON'"
   );
   return loadKeyGroupTagDictFromRows(rows);
 }
@@ -138,6 +148,8 @@ export function loadKeyGroupTagDictFromRows(rows: any[]): Map<string, KgTagEntry
       name: String(r.name),
       enabled: !!r.enabled,
       needAudit: !!r.need_audit,
+      exclusiveGroup: r.exclusive_group ? String(r.exclusive_group) : null,
+      exclusivePriority: Number(r.exclusive_priority ?? 100),
     };
     put(r.code, entry);
     put(r.name, entry);
@@ -262,6 +274,20 @@ export function explainUnreadableExcel(probe: ExcelProbe): string {
   }
 }
 
+export interface ReadColumnsOptions {
+  /**
+   * 表头至少命中多少列才按表头定位（默认：模板列数的一半）。
+   * 合并导入要兼容 5 列名单模板 / 9 列更新模板 / 13 列新模板，传一个较小的值即可。
+   */
+  minHeaderMatches?: number;
+  /**
+   * 按表头定位时，表中没有的列一律按空处理，**不**再回退到模板中的位置。
+   * 合并导入必须开启：5 列旧名单模板缺「性别」等列，若回退到位置会读到「人员类别」，
+   * 把标签当手机号/地址写进档案。
+   */
+  strictHeader?: boolean;
+}
+
 /**
  * 读取并解析 Excel 行（只读一张工作表：取第一张有内容的，跳过表头）。
  *
@@ -277,7 +303,8 @@ export function explainUnreadableExcel(probe: ExcelProbe): string {
 export async function readRowsByColumns(
   filePath: string,
   columns: string[],
-  requiredColumns?: string[]
+  requiredColumns?: string[],
+  options: ReadColumnsOptions = {}
 ): Promise<Record<string, any>[]> {
   // 1. 先认格式：不是 xlsx 直接 400，别让 ExcelJS 抛 TypeError 变成 500
   const probe = probeExcelFile(filePath);
@@ -320,7 +347,8 @@ export async function readRowsByColumns(
 
   // 表头识别度校验：至少要能对上模板的一半列，否则说明文件根本不是这个模板
   const matched = columns.filter((c) => headerMap.has(c.replace(/[\s　]/g, ''))).length;
-  const useHeader = matched > 0 && matched >= Math.ceil(columns.length / 2);
+  const minHeaderMatches = options.minHeaderMatches ?? Math.ceil(columns.length / 2);
+  const useHeader = matched > 0 && matched >= minHeaderMatches;
 
   if (!useHeader && requiredColumns?.length) {
     throw new AppError(
@@ -353,9 +381,10 @@ export async function readRowsByColumns(
     const obj: Record<string, any> = {};
     columns.forEach((c, i) => {
       const key = c.replace(/[\s　]/g, '');
-      // 按表头取列号；表头没有该列时取模板中的预期位置（值多半为空）
-      const colNumber = useHeader ? (headerMap.get(key) ?? i + 1) : i + 1;
-      const raw = row.getCell(colNumber).value;
+      // 按表头取列号；表头没有该列时，默认回退到模板中的预期位置（兼容末尾追加列的旧模板）。
+      // 合并导入启用 strictHeader：缺列就是空，绝不按位置读别的列。
+      const colNumber = useHeader ? (headerMap.get(key) ?? (options.strictHeader ? 0 : i + 1)) : i + 1;
+      const raw = colNumber > 0 ? row.getCell(colNumber).value : '';
       // 日期单元格直接取 YYYY-MM-DD，避免变成序列号
       const v = raw instanceof Date ? formatDate(raw) : raw == null ? '' : String(raw).trim();
       obj[c] = v;

@@ -275,7 +275,7 @@
           <tr><td><code>tag</code></td><td>标签分类与定义、变更流水</td><td><code>/api/tags/*</code></td><td>给人打标签（属 person）</td></tr>
           <tr><td><code>keygroup</code></td><td>重点人群筛选与概览</td><td><code>/api/key-groups/*</code></td><td>重复定义人群（统一取 <code>focusGroups</code>）</td></tr>
           <tr><td><code>statistics</code></td><td>工作台与分布统计</td><td><code>/api/statistics/*</code></td><td>明细列表</td></tr>
-          <tr><td><code>excel</code></td><td>导入导出与任务状态</td><td><code>/api/excel/*</code></td><td>直接改人员表（走 person 的 schema）</td></tr>
+          <tr><td><code>excel</code></td><td>导入导出与任务状态；名单更新与打标签（v2.9.1 合并原重点人群名单/更新导入）</td><td><code>/api/excel/*</code></td><td>直接改人员表（走 person 的 schema / 标签互斥规则）</td></tr>
           <tr><td><code>pending</code></td><td>待核查记录的补录与确认</td><td><code>/api/pending/*</code></td><td>正式建档（转交 person 逻辑）</td></tr>
           <tr><td><code>ledger</code></td><td>专项台账与费用统计</td><td><code>/api/ledgers/*</code></td><td>人员信息</td></tr>
           <tr><td><code>audit</code></td><td>审计查询与字典</td><td><code>/api/audit-logs/*</code></td><td>业务写操作</td></tr>
@@ -724,7 +724,7 @@
       <table>
         <thead><tr><th style="width:34%">闸门</th><th style="width:34%">拦住什么</th><th style="width:32%">当前规模</th></tr></thead>
         <tbody>
-          <tr><td><code>backend: vitest</code></td><td>口径、状态、家庭、导入、安全、MCP 协议</td><td>46 个文件 / 590 条</td></tr>
+          <tr><td><code>backend: vitest</code></td><td>口径、状态、家庭、导入、安全、MCP 协议</td><td>61 个文件 / 758 条</td></tr>
           <tr><td><code>apiRouteCoverage</code></td><td>前端调用了后端不存在的接口</td><td>静态扫描全量</td></tr>
           <tr><td><code>mcpToolPaths</code></td><td>工具里写的内部路径在后端不存在（含「被 <code>:id</code> 兜住」的假通过）</td><td>静态全量比对</td></tr>
           <tr><td><code>personStatus</code> 全项目扫描</td><td>有人又手写状态列表</td><td>本次拦下 MCP 一处</td></tr>
@@ -740,7 +740,7 @@
       </table>
     </div>
 
-    <h3>本次验证结果</h3>
+    <h3>历史验证结果（MCP 接入时，当前规模见上表）</h3>
     <ul>
       <li>后端类型检查通过；全量 <strong>493 条测试通过</strong>（MCP 协议 37 条 + 长期令牌 25 条 + 路径一致性 2 条）。</li>
       <li>前端 <code>vue-tsc</code>、<code>eslint</code>、<code>build</code> 全部通过。</li>

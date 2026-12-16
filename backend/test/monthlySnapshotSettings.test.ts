@@ -58,3 +58,41 @@ describe('月度快照收进系统设置（报表中心已下线）', () => {
     expect(systemPage).toContain('reportApi.monthlySnapshot');
   });
 });
+
+/**
+ * MySQL → SQLite 迁移后的一类回归：mysql2 会把 `IN (?)` 里的数组自动展开成
+ * `IN (?,?,?)`，better-sqlite3 不会——它把数组当成「一组绑定值」按数组长度去绑，
+ * 占位符只有 1 个时直接抛 `RangeError: Too many parameter values were provided`。
+ *
+ * 2026-12-16 线上反馈「月度快照列表 500」就是这个原因（快照表有数据时才会走到
+ * 第二条 IN 查询，所以空库冒烟和单测都没发现）。这里扫描全部后端源码，
+ * 禁止再把数组塞进单个 `?`；`IN` 列表必须显式生成占位符。
+ */
+describe('SQLite 绑定：禁止 MySQL 式 IN (?) 数组展开', () => {
+  const reports = read('backend/src/modules/reports.ts');
+  function srcFiles(dir: string): string[] {
+    const out: string[] = [];
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) out.push(...srcFiles(p));
+      else if (e.name.endsWith('.ts')) out.push(p);
+    }
+    return out;
+  }
+  const stripComments = (s: string) =>
+    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+
+  it('源码里不再有 IN (?) 或 VALUES ? 的数组展开写法', () => {
+    for (const file of srcFiles(path.join(ROOT, 'backend/src'))) {
+      const src = stripComments(fs.readFileSync(file, 'utf8'));
+      expect(src, file).not.toMatch(/\bIN\s*\(\s*\?\s*\)/);
+      expect(src, file).not.toMatch(/\bVALUES\s+\?/);
+    }
+  });
+
+  it('月度快照列表与专项导入显式展开占位符', () => {
+    expect(reports).toContain("monthList.map(() => '?').join(',')");
+    const special = read('backend/src/modules/excel/importSpecial.ts');
+    expect(special).toContain("spec.tagCodes.map(() => '?').join(',')");
+  });
+});

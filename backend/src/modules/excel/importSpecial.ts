@@ -72,10 +72,15 @@ router.post(
         if ((nameCount.get(String(p.name)) || 0) === 1) byUniqueName.set(String(p.name), p);
       }
 
-      // 标签字典：自动打的标签若已被停用则报错，避免静默写入无效标签
-      const tagRows = await query<any>('SELECT id, code, name, enabled FROM tag_definition WHERE code IN (?)', [
-        spec.tagCodes,
-      ]);
+      // 标签字典：自动打的标签若已被停用则报错，避免静默写入无效标签。
+      // better-sqlite3 不会像 mysql2 那样展开 IN (?) 里的数组，必须显式生成占位符。
+      const tagRows = spec.tagCodes.length
+        ? await query<any>(
+            `SELECT id, code, name, enabled FROM tag_definition
+              WHERE code IN (${spec.tagCodes.map(() => '?').join(',')})`,
+            spec.tagCodes
+          )
+        : [];
       const tagMap = new Map(tagRows.map((t: any) => [t.code, t]));
       for (const code of spec.tagCodes) {
         const t = tagMap.get(code);

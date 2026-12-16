@@ -11,7 +11,7 @@ import fs from 'fs';
 import path from 'path';
 
 const ROOT = path.resolve(__dirname, '../..');
-const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
 const personSrc = read('backend/src/modules/person.ts');
 const personTagsSrc = read('backend/src/services/personTags.ts');
 const statisticsSrc = read('backend/src/modules/statistics.ts');

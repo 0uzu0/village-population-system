@@ -195,10 +195,21 @@ if [ "$BACKUP_ROOT" != "$BACKUP_HOST" ]; then
   echo "[backup]       将改用同镜像一次性容器（以当前用户 $(id -u):$(id -g) 运行）挂载该目录完成备份。"
 else
   if [ "$(id -u)" = "0" ]; then
+    # 不能只 chown 新建的时间戳子目录：备份根目录若是 Docker 自动创建的 root:root（常见于
+    # 首次部署/旧栈升级），uid 1000 连 /app/backups 都进不去，子目录属主对了也没用。
+    chown 1000:1000 "$BACKUP_ROOT" 2>/dev/null || true
     chown 1000:1000 "$DEST" 2>/dev/null || true
   fi
   if ! docker exec vp-app test -w "/app/backups/${TS}" >/dev/null 2>&1; then
     echo "[backup] ❌ 容器内用户 node(uid 1000) 无法写入备份目录 ${DEST}。" >&2
+    BACKUP_MOUNT="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/backups"}}{{.Source}}{{end}}{{end}}' vp-app 2>/dev/null || true)"
+    if [ -z "$BACKUP_MOUNT" ]; then
+      echo "[backup] ⚠️ vp-app 没有把宿主机目录挂到 /app/backups：当前容器很可能是用旧 compose 启动的。" >&2
+      echo "[backup]    请确认 docker-compose.yml 是 v2.9.0+ 单容器版本，并执行：docker compose up -d --force-recreate" >&2
+    else
+      echo "[backup]    容器 /app/backups 的宿主机来源：${BACKUP_MOUNT}" >&2
+      echo "[backup]    脚本使用的备份根目录：${BACKUP_HOST}" >&2
+    fi
     echo "[backup] 修复：sudo chown -R 1000:1000 \"${BACKUP_ROOT}\"；若当前宿主机用户不是 root/1000，" >&2
     echo "[backup]       建议以 root 运行本脚本：sudo ./scripts/backup.sh（root 运行时会自动设置目录属主）。" >&2
     exit 1

@@ -56,7 +56,8 @@ export const excelTools: ToolDef[] = [
   {
     name: 'import_template_catalog',
     title: '导入模板目录',
-    description: '返回可用的导入类型：人员名单、重点人群名单，以及残疾/特困/低保三类专项台账，含各自的必填列与填写说明。',
+    description:
+      '返回可用的导入类别：人员新增、重点人群与信息更新（v2.9.1 起合并原重点人群名单/更新导入），以及残疾/特困/低保三类专项台账，含类别与填写说明。',
     domain: 'excel',
     scope: 'read',
     permission: 'excel:import',

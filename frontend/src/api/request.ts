@@ -23,12 +23,14 @@ request.interceptors.response.use(
     // 文件流直接返回
     if (response.config.responseType === 'blob') return response;
     if (res && res.code === 0) return res;
-    ElMessage.error(res?.message || '请求失败');
+    // silent：背景请求（如详情页照片缩略图）失败不应弹错——页面对单张照片失败有兜底
+    if (!(response.config as any).silent) ElMessage.error(res?.message || '请求失败');
     return Promise.reject(new Error(res?.message || '请求失败'));
   },
   (error) => {
     const status = error.response?.status;
     const message = error.response?.data?.message || error.message || '网络错误';
+    const silent = (error.config as any)?.silent === true;
     if (status === 401) {
       // 登录接口返回的 401 是「账号或密码错误」，不是会话过期：
       // 不能清 token、更不能整页跳 /login——登录页 catch 后依赖拦截器提示错误
@@ -44,8 +46,8 @@ request.interceptors.response.use(
       localStorage.removeItem('vp_user');
       window.location.href = '/login';
     } else if (status === 403) {
-      ElMessage.error(message || '无操作权限');
-    } else {
+      if (!silent) ElMessage.error(message || '无操作权限');
+    } else if (!silent) {
       ElMessage.error(message);
     }
     return Promise.reject(error);

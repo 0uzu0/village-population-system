@@ -3,8 +3,11 @@
 #
 # 用法（在 deploy/ 目录下）：
 #   cp .env.example .env && 编辑 .env
-#   docker compose up -d
+#   ./scripts/update.sh         # 首次部署/升级：建目录并 chown → 拉镜像 → 启动 → 等健康检查
 #   ./scripts/healthcheck.sh
+#
+# 不要直接 docker compose up -d：Docker 自动创建的 bind 目录属主是 root，
+# 而容器以 node(uid 1000) 运行，village.db 写不进去会报 unable to open database file。
 #
 # 说明：
 #   - 只有一个服务 app（容器名 vp-app）：镜像由根目录 Dockerfile 构建，内含

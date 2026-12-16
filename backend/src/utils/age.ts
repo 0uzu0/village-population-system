@@ -11,7 +11,7 @@
  *
  * Date 输入（如遗留路径）按 UTC 取值——它代表「时刻」，我们要的是其中的日历日期。
  */
-function toYmd(birthDate: string | Date): { y: number; m: number; d: number } | null {
+function toYmd(birthDate: unknown): { y: number; m: number; d: number } | null {
   if (typeof birthDate === 'string') {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(birthDate.trim());
     if (!m) {
@@ -21,6 +21,7 @@ function toYmd(birthDate: string | Date): { y: number; m: number; d: number } | 
     }
     return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
   }
+  if (!(birthDate instanceof Date)) return null;
   if (Number.isNaN(birthDate.getTime())) return null;
   return { y: birthDate.getUTCFullYear(), m: birthDate.getUTCMonth() + 1, d: birthDate.getUTCDate() };
 }

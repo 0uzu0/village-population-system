@@ -63,9 +63,10 @@ COPY --from=backend-build --chown=node:node /build/backend/dist ./dist
 COPY --from=backend-build --chown=node:node /build/backend/scripts ./scripts
 COPY --from=frontend-build --chown=node:node /build/frontend/dist ./public
 
-# 数据目录与上传目录归 node 用户所有（bind mount 的宿主机目录若为空，Docker 会
-# 以镜像内目录的属主创建；已有目录则沿用宿主机属主，需保证对 uid 1000 可写，
-# 见 docs/部署文档.md 的权限说明）
+# 数据目录与上传目录归 node 用户所有。注意：这只对镜像内路径 / named volume 生效；
+# bind mount 的宿主机目录由 Docker 自动创建时属主是 root，不会继承这里的 node，
+# 首次部署直接 docker compose up -d 会因写不了 village.db 而报 unable to open database file。
+# 宿主机需 chown -R 1000:1000（./scripts/update.sh 会自动做），见 docs/部署文档.md 的权限说明。
 RUN mkdir -p /app/data /app/uploads \
     && chown node:node /app/data /app/uploads
 

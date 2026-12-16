@@ -138,5 +138,5 @@ docker logs --tail 50 vp-app 2>&1 | sed 's/^/    /' >&2 || true
 echo "[healthcheck] 排查建议：" >&2
 echo "[healthcheck]   1) docker compose ps；docker compose logs vp-app" >&2
 echo "[healthcheck]   2) 确认 .env 的 JWT_SECRET、ADMIN_INIT_PASSWORD 已填且不是开发默认值" >&2
-echo "[healthcheck]   3) 确认 DATA_DIR_HOST / UPLOAD_DIR_HOST / BACKUP_DIR_HOST 对容器用户 uid 1000 可写" >&2
+echo "[healthcheck]   3) 确认 DATA_DIR_HOST / UPLOAD_DIR_HOST / BACKUP_DIR_HOST 对容器用户 uid 1000 可写（sudo chown -R 1000:1000 <目录>）" >&2
 exit 1

@@ -326,6 +326,50 @@ function runStatement(d: Database.Database, sql: string, params: any[]): [any, a
 let db: Database.Database | null = null;
 let openedFor: string | null = null;
 
+/**
+ * SQLite 打不开时，把「为什么打不开」写进日志和错误消息。
+ *
+ * better-sqlite3 对目录不存在/无权限/文件只读统一抛 "unable to open database file"。
+ * 新部署最常见的情况是：容器以 node(uid 1000) 运行，而 Docker 自动创建的 bind 目录
+ * 属主是 root——此时 mkdirSync 对已存在目录是空操作，真正的失败发生在 new Database(file)。
+ * 只打一句 SQLITE_CANTOPEN 只能靠猜；这里把库路径、目录属主/权限、当前 uid 一并带出。
+ */
+function sqliteOpenFailureDetails(file: string): { details: string; hint: string } {
+  const dir = path.dirname(file);
+  const parts: string[] = [];
+  let dirWritable = false;
+  try {
+    const st = fs.statSync(dir);
+    parts.push(`dir=${dir}`, `dirUid=${st.uid}`, `dirMode=${(st.mode & 0o777).toString(8).padStart(4, '0')}`);
+    try {
+      fs.accessSync(dir, fs.constants.W_OK);
+      dirWritable = true;
+    } catch {
+      dirWritable = false;
+    }
+    parts.push(`dirWritable=${dirWritable}`);
+  } catch (err) {
+    parts.push(`dir=${dir}`, `dirStatFailed=${err instanceof Error ? err.message : String(err)}`);
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'n/a';
+  const gid = typeof process.getgid === 'function' ? process.getgid() : 'n/a';
+  parts.push(`uid=${uid}`, `gid=${gid}`);
+  try {
+    const st = fs.statSync(file);
+    parts.push(`fileUid=${st.uid}`, `fileMode=${(st.mode & 0o777).toString(8).padStart(4, '0')}`);
+  } catch {
+    /* 首次启动时文件本来就不存在，属正常情况 */
+  }
+  return {
+    details: parts.join(' '),
+    hint:
+      `SQLite 无法打开数据库文件 ${file}（当前运行用户 uid=${uid}）。` +
+      '请确认该文件所在目录存在且对运行用户可写：本镜像默认以 node(uid 1000) 运行，' +
+      '宿主机上执行 sudo chown -R 1000:1000 <DATA_DIR_HOST> 后重启容器；' +
+      '若使用 ./scripts/update.sh 部署，脚本会自动创建目录并 chown。',
+  };
+}
+
 /** 惰性打开 SQLite 文件（首次使用时才建库建目录，方便单测/脚本在设置 DB_PATH 后导入） */
 function openDb(): Database.Database {
   const file = env.dbPath;
@@ -340,7 +384,21 @@ function openDb(): Database.Database {
   if (file !== ':memory:') {
     fs.mkdirSync(path.dirname(file), { recursive: true });
   }
-  const d = new Database(file);
+  let d: Database.Database;
+  try {
+    d = new Database(file);
+  } catch (err) {
+    if (file === ':memory:') throw err;
+    const { details, hint } = sqliteOpenFailureDetails(file);
+    logger.error('sqlite-open-failed', {
+      file,
+      message: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : undefined,
+      details,
+      hint,
+    });
+    throw new Error(`${err instanceof Error ? err.message : String(err)}；${hint}（诊断：${details}）`);
+  }
   d.pragma('busy_timeout = 5000');
   // journal_mode=DELETE：库保持单文件（不生成 -wal/-shm 伴生文件），
   // 备份/拷贝/挂载卷的行为最直观；在线备份走 db.backup()（见 scripts/db-backup.mjs）。

@@ -312,9 +312,14 @@ router.get('/monthly/list', requirePermission('system:view'), async (req: Reques
   }));
   if (list.length) {
     const byMonth = new Map(list.map((x) => [x.month, x]));
+    const monthList = list.map((x) => String(x.month));
+    // 注意：mysql2 会把 IN (?) 里的数组自动展开成 IN (?,?,?)；better-sqlite3 不会，
+    // 直接传 [monthList] 会被当成「一个数组参数」并按数组长度绑定，超过 1 个占位符即抛
+    // RangeError: Too many parameter values were provided。这里显式生成占位符。
     const rows = await query<any>(
-      'SELECT month, metric, value FROM report_monthly_snapshot WHERE month IN (?)',
-      [months.map((m: any) => m.month)]
+      `SELECT month, metric, value FROM report_monthly_snapshot
+        WHERE month IN (${monthList.map(() => '?').join(',')})`,
+      monthList
     );
     for (const r of rows) {
       const item = byMonth.get(r.month);

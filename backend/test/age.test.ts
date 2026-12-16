@@ -24,4 +24,11 @@ describe('年龄计算与分段', () => {
       expect(AGE_BANDS[i].min).toBe(AGE_BANDS[i - 1].max + 1);
     }
   });
+
+  it('出生日期是脏类型时不抛异常（详情/列表共用 toPersonVO）', () => {
+    // SQLite 常规返回字符串；旧数据/异常导入若把 birth_date 存成数字，
+    // 这里只应返回 null，不能因为 .getTime 不存在把整页打成 500。
+    expect(calcAge(19900115 as any)).toBeNull();
+    expect(calcAge({} as any)).toBeNull();
+  });
 });

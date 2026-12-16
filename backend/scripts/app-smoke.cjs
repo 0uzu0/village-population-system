@@ -91,6 +91,17 @@ async function main() {
     return { status: res.status, json, text, headers: res.headers };
   }
 
+  /** multipart 上传（Excel 导入）；不手写 Content-Type，让 fetch 带 boundary */
+  async function apiMultipart(p, formData) {
+    const h = {};
+    if (token) h.Authorization = 'Bearer ' + token;
+    const res = await fetch(base + p, { method: 'POST', headers: h, body: formData });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* 非 JSON */ }
+    return { status: res.status, json, text, headers: res.headers };
+  }
+
   // 把「应为成功」的调用收集起来统一判定：HTTP 2xx 且业务 code 为 0/undefined
   const expectOk = (name, r) => expect(name, r.status < 400 && (r.json == null || r.json.code === 0 || r.json.code === undefined), `HTTP ${r.status} ${r.text.slice(0, 180)}`);
 
@@ -131,6 +142,19 @@ async function main() {
       '/api/status-rules', '/api/mcp/tokens', '/api/mcp/manifest',
     ];
     for (const p of getEndpoints) expectOk('GET ' + p, await api('GET', p));
+
+    // ---------- 月度快照 ----------
+    // 空库时 /monthly/list 不会走到第二条 IN 查询（list.length=0），必须先生成快照，
+    // 才能覆盖「MySQL 式 IN (?) 数组绑定在 better-sqlite3 报 Too many parameter values」的回归。
+    r = await api('POST', '/api/reports/monthly/snapshot', { month: '2026-11' });
+    expectOk('POST /api/reports/monthly/snapshot', r);
+    r = await api('GET', '/api/reports/monthly/list?limit=12');
+    expect(
+      'GET /api/reports/monthly/list (after snapshot)',
+      r.status === 200 && Array.isArray(r.json?.data?.list) && r.json.data.list.some((x) => x.month === '2026-11'),
+      `HTTP ${r.status} ${r.text.slice(0, 180)}`
+    );
+    expectOk('GET /api/reports/monthly?month=2026-11 (snapshot read)', await api('GET', '/api/reports/monthly?month=2026-11'));
 
     // ---------- 网格 ----------
     r = await api('POST', '/api/grids', { gridNo: 'G-SMOKE-1', name: '冒烟网格', manager: '张管理', staff: '李员' });
@@ -280,6 +304,93 @@ async function main() {
     expectOk('GET /api/excel/import-tasks (after)', r);
     expectOk('GET /api/excel/export-tasks', await api('GET', '/api/excel/export-tasks'));
     expectOk('GET /api/excel/export-fields', await api('GET', '/api/excel/export-fields'));
+
+    // ---------- Excel：名单更新与打标签合并（v2.9.1） ----------
+    {
+      const mergeTag =
+        tagList.find((t) => String(t.code) === 'VETERAN' && t.enabled !== 0 && Number(t.id) !== Number(tagId)) ||
+        tagList.find((t) => Number(t.id) !== Number(tagId));
+      const ExcelJS = require('exceljs');
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('名单');
+      ws.addRow([
+        '姓名', '身份证号', '性别', '出生日期', '手机号', '备用手机号', '户籍地址', '实际居住地址',
+        '所属村庄', '网格编号', '人员类别', '依据/备注', '生效日期',
+      ]);
+      ws.addRow([
+        '张测试', idA, '男', '', '13800009999', '', '', '', '', '',
+        mergeTag ? mergeTag.name : '', '冒烟合并导入', '2026-12-16',
+      ]);
+      const buf = await wb.xlsx.writeBuffer();
+      const fd = new FormData();
+      fd.append(
+        'file',
+        new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+        'merge-smoke.xlsx'
+      );
+      fd.append('applyMode', 'ACTIVE');
+      r = await apiMultipart('/api/excel/import-update/preview', fd);
+      expectOk('POST /api/excel/import-update/preview (merge)', r);
+      const mergeBatchId = r.json?.data?.batchId;
+      expect('merge preview tagAdd=1', r.json?.data?.counts?.tagAdd === 1, JSON.stringify(r.json?.data?.counts));
+      expect('merge preview batchId', Number.isInteger(mergeBatchId), JSON.stringify(r.json?.data || {}).slice(0, 160));
+      if (Number.isInteger(mergeBatchId)) {
+        r = await api('POST', '/api/excel/import-update/apply', {
+          batchId: mergeBatchId, fields: ['phone'], applyTags: true,
+        });
+        expectOk('POST /api/excel/import-update/apply (merge)', r);
+        expect('merge apply tagged=1', r.json?.data?.tagged === 1, JSON.stringify(r.json?.data));
+        r = await api('GET', '/api/persons/' + idA_server);
+        let pd = r.json?.data || {};
+        let active = (pd.tags || []).filter((t) => t.status === 'ACTIVE');
+        expect('merge apply phone updated', pd.phone === '13800009999', JSON.stringify(pd).slice(0, 200));
+        expect('merge apply tag added', !mergeTag || active.some((t) => Number(t.id) === Number(mergeTag.id)), JSON.stringify(active).slice(0, 200));
+
+        r = await api('POST', `/api/excel/import-update/${mergeBatchId}/undo`, {});
+        expectOk('POST /api/excel/import-update/:id/undo (merge)', r);
+        r = await api('GET', '/api/persons/' + idA_server);
+        pd = r.json?.data || {};
+        active = (pd.tags || []).filter((t) => t.status === 'ACTIVE');
+        expect('merge undo phone restored', pd.phone === '13800001111', JSON.stringify(pd).slice(0, 200));
+        expect('merge undo tag removed', !mergeTag || !active.some((t) => Number(t.id) === Number(mergeTag.id)), JSON.stringify(active).slice(0, 200));
+      }
+      expectOk('GET /api/excel/import-update/batches (merge)', await api('GET', '/api/excel/import-update/batches?page=1&pageSize=5'));
+      r = await api('GET', '/api/excel/template/update');
+      expect('GET /api/excel/template/update (binary)', r.status === 200 && r.text.length > 500, `HTTP ${r.status} len=${r.text.length}`);
+    }
+
+    // ---------- Excel：专项台账导入（同样覆盖 IN (?) 占位符修复） ----------
+    {
+      const ExcelJS = require('exceljs');
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('残疾人台账');
+      ws.addRow(['姓名', '身份证号', '残疾类别', '残疾等级', '残疾证号', '监护人', '监护人手机', '银行账号', '发放金额', '备注']);
+      ws.addRow(['张测试', idA, '视力', '一级', '', '', '', '', '', '']);
+      const buf = await wb.xlsx.writeBuffer();
+      const fd = new FormData();
+      fd.append(
+        'file',
+        new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+        'special-smoke.xlsx'
+      );
+      fd.append('type', 'disability');
+      r = await apiMultipart('/api/excel/import-special', fd);
+      expectOk('POST /api/excel/import-special (disability)', r);
+      expect('special import updated=1', r.json?.data?.updated === 1, JSON.stringify(r.json?.data || {}).slice(0, 200));
+      r = await api('GET', '/api/persons/' + idA_server);
+      const active = ((r.json?.data || {}).tags || []).filter((t) => t.status === 'ACTIVE');
+      expect(
+        'special import adds 残疾人 tag',
+        active.some((t) => String(t.code) === 'DISABLED_PERSON'),
+        JSON.stringify(active).slice(0, 200)
+      );
+      r = await api('GET', '/api/persons/' + idA_server);
+      expect(
+        'GET /api/persons/:id (with disability row)',
+        r.status === 200 && r.json?.data?.disability != null,
+        `HTTP ${r.status} ${r.text.slice(0, 200)}`
+      );
+    }
 
     // ---------- 静态前端（单容器托管） ----------
     r = await api('GET', '/');

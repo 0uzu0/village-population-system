@@ -56,16 +56,46 @@ describe('更新导入：接口契约', () => {
 });
 
 describe('更新导入：页面结构', () => {
-  it('新 tab 插在「数据导出」之前，name 是 update', () => {
-    const pane = PAGE.indexOf('label="更新导入"');
+  it('与重点人群导入合并为一个 tab，不再有独立的「更新导入」tab', () => {
+    // v2.9.1：更新导入并入「重点人群与信息更新」，原来的两个 tab 只剩一个
+    const pane = PAGE.indexOf('label="重点人群与信息更新"');
     expect(pane).toBeGreaterThan(-1);
-    // label 与 name 必须同时存在：只写 label 的话 activeTab 的取值对不上
-    expect(PAGE.slice(pane, pane + 80)).toContain('name="update"');
-    // 顺序：新 tab 在导出之前，原有三个 tab 一个都不能被顶掉
+    expect(PAGE.slice(pane, pane + 80)).toContain('name="keygroup"');
+    expect(PAGE).not.toContain('label="更新导入"');
+    expect(PAGE).not.toContain('name="update"');
+    // 合并内容在「名单更新与打标签」模式下；专项台账仍是同一 tab 的另一模式
+    expect(PAGE).toContain("v-if=\"kgMode === 'list'\"");
+    expect(PAGE).toContain('名单更新与打标签');
+    expect(PAGE).toContain('专项台账');
+    // 顺序：合并 tab 仍在导出之前，原有 import/keygroup/export 三个 name 都在
     expect(pane).toBeLessThan(PAGE.indexOf('label="数据导出"'));
     for (const name of ['import', 'keygroup', 'export']) {
       expect(PAGE).toContain(`name="${name}"`);
     }
+  });
+
+  it('合并模式里有标签默认项、标签开关与批次标签列', () => {
+    expect(PAGE).toContain('mergeForm.defaultCode');
+    expect(PAGE).toContain('mergeForm.applyMode');
+    expect(PAGE).toContain('onMergeSettingsChange');
+    expect(PAGE).toContain('updForm.applyTags');
+    expect(PAGE).toContain('tagAddedCount');
+    // 预检请求要把默认类别与生效方式带给后端（否则标签计划按错的口径算）
+    const preview = sliceBetween(PAGE, 'async function doPreviewUpdate', 'async function doApplyUpdate');
+    expect(preview).toContain("fd.append('defaultCode'");
+    expect(preview).toContain("fd.append('applyMode'");
+    // 执行请求要带 applyTags，否则标签批次只勾标签时后端会以为 nothing to apply
+    const apply = sliceBetween(PAGE, 'async function doApplyUpdate', 'async function undoUpdateBatch');
+    expect(apply).toContain('applyTags: updForm.applyTags');
+  });
+
+  it('纯标签批次允许一个字段都不选，但没有标签时必须选字段', () => {
+    expect(PAGE).toContain('const updCanApply = computed');
+    expect(PAGE).toContain('updForm.fields.length > 0 || (updForm.applyTags && p.counts.tagAdd > 0)');
+    expect(PAGE).toContain(':disabled="!updCanApply || !!applyResult"');
+    // 点击执行前再判一次，不能只靠按钮 disabled（键盘/脚本仍可能触发）
+    const apply = sliceBetween(PAGE, 'async function doApplyUpdate', 'async function undoUpdateBatch');
+    expect(apply).toContain('!(updForm.applyTags && p.counts.tagAdd)');
   });
 
   it('六个白名单字段都在勾选区，且只认这六个', () => {

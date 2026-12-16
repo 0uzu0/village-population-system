@@ -247,8 +247,44 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
+# 目标部署必须已经是 v2.9.0 单容器编排：第 4 步会执行 `docker compose up -d`，
+# 如果这里还是旧三容器 compose，就会把 vp-mysql/vp-backend/vp-frontend 拉起来而不是 vp-app；
+# 数据虽然导入成功，后面的 db-verify/健康检查却必然失败，而且报错很难看出原因。
+COMPOSE_SERVICES="$(docker compose config --services 2>/dev/null || true)"
+if [ -z "$COMPOSE_SERVICES" ]; then
+  echo "[migrate] ❌ 无法读取当前 deploy/docker-compose.yml（docker compose config 失败）。" >&2
+  echo "[migrate] 请先按 docs/更新与回滚说明.md 替换为 v2.9.0 的 deploy/（保留 .env、data、uploads、backups），再重试。" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$COMPOSE_SERVICES" | grep -qx 'app' \
+   || printf '%s\n' "$COMPOSE_SERVICES" | grep -qE '^(frontend|backend|mysql)$'; then
+  echo "[migrate] ❌ 当前 deploy/docker-compose.yml 不是 v2.9.0 单容器编排（服务：$(printf '%s' "$COMPOSE_SERVICES" | tr '\n' ' ')）。" >&2
+  echo "[migrate] 请先把 v2.9.0 的 deploy/ 全部替换过来（docker-compose.yml、scripts/；保留 .env、data、uploads、backups 与旧 .env 备份），" >&2
+  echo "[migrate] 再运行本脚本。否则第 4 步的 'docker compose up -d' 会拉起旧的 vp-mysql/vp-backend/vp-frontend，而不是 vp-app。" >&2
+  exit 1
+fi
+for c in vp-frontend vp-backend; do
+  if [ "$(docker inspect --format '{{.State.Running}}' "$c" 2>/dev/null || true)" = "true" ]; then
+    echo "[migrate] ⚠️ 旧容器 ${c} 仍在运行：新 vp-app 会使用同一个 HTTP_PORT，可能起不来；" >&2
+    echo "[migrate]    建议先执行 docker stop vp-frontend vp-backend（保留 vp-mysql）再迁移。" >&2
+  fi
+done
+
 DATA_HOST="$(abspath "$(read_env DATA_DIR_HOST ./data)")"
 case "$DATA_HOST" in ''|'/') echo "[migrate] ❌ DATA_DIR_HOST 解析为 '${DATA_HOST}'，拒绝迁移。" >&2; exit 1 ;; esac
+UPLOAD_HOST="$(abspath "$(read_env UPLOAD_DIR_HOST ./uploads)")"
+case "$UPLOAD_HOST" in ''|'/') echo "[migrate] ❌ UPLOAD_DIR_HOST 解析为 '${UPLOAD_HOST}'，拒绝迁移。" >&2; exit 1 ;; esac
+
+# 附件目录最容易指错：旧栈默认 ./data/uploads，新栈默认 ./uploads。指错不影响数据库迁移，
+# 但新站会「照片全没了」。发现旧附件还在 data/uploads、而 UPLOAD_DIR_HOST 指向空目录时直接拦下。
+if [ ! -d "$UPLOAD_HOST" ] || [ -z "$(ls -A "$UPLOAD_HOST" 2>/dev/null || true)" ]; then
+  if [ -d "$DATA_HOST/uploads" ] && [ -n "$(ls -A "$DATA_HOST/uploads" 2>/dev/null || true)" ]; then
+    echo "[migrate] ❌ UPLOAD_DIR_HOST=${UPLOAD_HOST} 为空或不存在，但旧附件目录 ${DATA_HOST}/uploads 里有文件。" >&2
+    echo "[migrate] 新站会看不到旧照片。请把 deploy/.env 的 UPLOAD_DIR_HOST 设为 ${DATA_HOST}/uploads" >&2
+    echo "[migrate] （或旧 .env 里原来的附件目录），再重新运行本脚本。" >&2
+    exit 1
+  fi
+fi
 BACKUP_HOST="$(abspath "$(read_env BACKUP_DIR_HOST ./backups)")"
 BACKUP_OVERRIDE="$(read_env BACKUP_DIR '')"
 if [ -n "$BACKUP_OVERRIDE" ]; then
@@ -525,8 +561,22 @@ if [ "$MIG_RC" -ne 0 ]; then
 fi
 echo "[migrate]   一次性迁移容器执行完成（退出码 0）。"
 
-# ---------- 4/5 确保 vp-app 运行并校验目标库 ----------
-echo "[migrate] 4/5 确保 vp-app 运行并校验目标库（db-verify）..."
+# ---------- 4/5 修正权限 → 确保 vp-app 运行 → 校验目标库 ----------
+echo "[migrate] 4/5 修正权限、确保 vp-app 运行并校验目标库（db-verify）..."
+
+# root 运行时一次性容器以 0:0 写入：必须在启动 vp-app 之前把库文件/目录交回容器用户 1000，
+# 否则新容器会以 uid 1000 打开 root 属主的 village.db，报 SQLITE_CANTOPEN。
+if [ "$(id -u)" = "0" ]; then
+  for f in "${DATA_HOST}/village.db" "${DATA_HOST}/village.db-wal" "${DATA_HOST}/village.db-shm" "${DATA_HOST}/village.db-journal"; do
+    [ -e "$f" ] && chown 1000:1000 "$f" 2>/dev/null || true
+  done
+  chown 1000:1000 "$DATA_HOST" 2>/dev/null || true
+  # 旧栈后端以 root 运行，旧附件可能是 root 属主；新 vp-app(uid 1000) 要能继续上传/写入。
+  chown -R 1000:1000 "$UPLOAD_HOST" 2>/dev/null || true
+elif [ "$(id -u)" != "1000" ]; then
+  echo "[migrate]   ⚠️ 当前用户 uid=$(id -u) 非 root/1000；若 vp-app(uid 1000) 报数据库/附件权限错误，请执行：sudo chown -R 1000:1000 \"${DATA_HOST}\" \"${UPLOAD_HOST}\""
+fi
+
 VP_RUNNING="$(docker inspect --format '{{.State.Running}}' vp-app 2>/dev/null || true)"
 if [ "$VP_RUNNING" != "true" ]; then
   echo "[migrate]   检测到 vp-app 未运行，执行 docker compose up -d ..."
@@ -537,14 +587,16 @@ if [ "$VP_RUNNING" != "true" ]; then
   fi
 fi
 
-# root 运行时一次性容器以 0:0 写入，这里把数据库相关文件属主交回容器用户 1000
-if [ "$(id -u)" = "0" ]; then
-  for f in "${DATA_HOST}/village.db" "${DATA_HOST}/village.db-wal" "${DATA_HOST}/village.db-shm" "${DATA_HOST}/village.db-journal"; do
-    [ -e "$f" ] && chown 1000:1000 "$f" 2>/dev/null || true
-  done
-  chown 1000:1000 "$DATA_HOST" 2>/dev/null || true
-elif [ "$(id -u)" != "1000" ]; then
-  echo "[migrate]   ⚠️ 当前用户 uid=$(id -u) 非 root/1000；若 vp-app(uid 1000) 报数据库权限错误，请执行：sudo chown -R 1000:1000 \"${DATA_HOST}\""
+# 确认 vp-app 真的起来了。若 deploy/docker-compose.yml 还是旧三容器编排，
+# `docker compose up -d` 会拉起 vp-frontend/vp-backend/vp-mysql，vp-app 仍然不在；
+# 后面 docker exec 只会报一句「container ... is not running」，很难看出真正原因。
+VP_RUNNING="$(docker inspect --format '{{.State.Running}}' vp-app 2>/dev/null || true)"
+if [ "$VP_RUNNING" != "true" ]; then
+  echo "[migrate] ❌ 数据已导入 ${DATA_HOST}/village.db，但 vp-app 仍未运行。" >&2
+  echo "[migrate] 当前 compose 服务：$(docker compose config --services 2>/dev/null | tr '\n' ' ')" >&2
+  echo "[migrate] 若上面是 frontend/backend/mysql，说明 deploy/docker-compose.yml 仍是旧三容器编排；" >&2
+  echo "[migrate] 请替换为 v2.9.0 的 deploy/ 后执行：docker compose up -d --force-recreate && ./scripts/healthcheck.sh" >&2
+  exit 1
 fi
 
 VERIFY_LOG="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/vp-mig-target-verify.$$")"

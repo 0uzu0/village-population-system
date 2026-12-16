@@ -85,11 +85,13 @@ prepare_dir() {
     return 1
   fi
   if [ "$(id -u)" = "0" ]; then
-    chown -R 1000:1000 "$d" 2>/dev/null || true
+    if ! chown -R 1000:1000 "$d" 2>/dev/null; then
+      echo "[update] ⚠️ 无法把目录 ${d}（${label}）属主改为 1000:1000（文件系统可能只读/不支持 chown），容器(uid 1000)可能仍写不进去（启动会报 SQLITE_CANTOPEN）。" >&2
+    fi
   else
     owner="$(stat -c '%u' "$d" 2>/dev/null || true)"
     if [ -n "$owner" ] && [ "$owner" != "1000" ]; then
-      echo "[update] ⚠️ 目录 ${d}（${label}）属主 uid=${owner}，容器以 uid 1000 运行；若启动报权限错误请执行：sudo chown -R 1000:1000 \"${d}\"" >&2
+      echo "[update] ⚠️ 目录 ${d}（${label}）属主 uid=${owner}，而容器以 uid 1000 运行，很可能写不进去（启动会报 unable to open database file / SQLITE_CANTOPEN）。请执行：sudo chown -R 1000:1000 \"${d}\" 后重试。" >&2
     fi
   fi
   return 0

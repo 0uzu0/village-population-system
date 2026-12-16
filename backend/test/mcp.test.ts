@@ -326,7 +326,7 @@ describe('真实工具的取数映射', () => {  it('person_search 把参数转�
  * 没有数据库也能跑，所以放进这组纯逻辑测试里。
  */
 describe('MCP 接线守卫', () => {
-  const read = (p: string) => fs.readFileSync(path.resolve(__dirname, '..', 'src', p), 'utf8');
+  const read = (p: string) => fs.readFileSync(path.resolve(__dirname, '..', 'src', p), 'utf8').replace(/\r\n/g, '\n');
 
   it('MCP 路由强制鉴权，且令牌管理接口排在最前', () => {
     const src = read('modules/mcp/index.ts');

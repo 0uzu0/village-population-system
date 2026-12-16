@@ -326,8 +326,7 @@ function uploadSingle(req: Request, res: Response, next: NextFunction): void {
 // private 而非 public：附件经 Bearer 鉴权，不能进任何共享代理缓存。
 // ---------------------------------------------------------------------------
 
-function etagOf(absPath: string): string {
-  const stat = fs.statSync(absPath);
+function etagOfStat(stat: fs.Stats): string {
   return `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
 }
 
@@ -345,14 +344,52 @@ function notModified(req: Request, res: Response, etag: string): boolean {
 
 /** 把文件流式发给客户端（inline + nosniff + ETag/缓存），/预览 与 /缩略图共用 */
 function serveFile(req: Request, res: Response, absPath: string, contentType: string, downloadName?: string): void {
-  if (notModified(req, res, etagOf(absPath))) return;
+  // 文件可能在 existsSync 之后被删除/替换（照片懒生成缩略图、清理脚本都会动这一层）。
+  // stat 失败不能变成 500：此时附件就是不在了，按 404 处理并留下日志。
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(absPath);
+  } catch (err) {
+    logger.warn('file-stat-failed', {
+      path: absPath,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    fail(res, '附件不存在或已丢失', 404, 'NOT_FOUND');
+    return;
+  }
+  if (!stat.isFile()) {
+    logger.warn('file-not-a-file', { path: absPath });
+    fail(res, '附件不存在或不是文件', 404, 'NOT_FOUND');
+    return;
+  }
+  if (notModified(req, res, etagOfStat(stat))) return;
   res.setHeader('Content-Type', contentType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (downloadName) {
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(downloadName)}"`);
   }
   const stream = fs.createReadStream(absPath);
-  stream.on('error', () => { if (!res.headersSent) fail(res, '文件读取失败', 500, 'READ_ERROR'); });
+  stream.on('error', (err: any) => {
+    const code = err?.code || '';
+    const permissionDenied = code === 'EACCES' || code === 'EPERM';
+    logger.warn('file-stream-failed', {
+      path: absPath,
+      code,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    fail(
+      res,
+      permissionDenied
+        ? '附件文件不可读：请检查宿主机 UPLOAD_DIR_HOST 是否对容器用户（uid 1000）可读'
+        : '文件读取失败',
+      500,
+      permissionDenied ? 'FILE_PERMISSION_DENIED' : 'READ_ERROR'
+    );
+  });
   stream.pipe(res);
 }
 
