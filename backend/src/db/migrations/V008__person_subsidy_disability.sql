@@ -8,11 +8,10 @@
 -- 1) person 表新增补贴发放与走访评估字段
 --    金额用 DECIMAL(10,2)：补贴金额需精确到分，不能用浮点
 -- -------------------------------------------------------------
-ALTER TABLE `person`
-  ADD COLUMN `bank_account` VARCHAR(32) DEFAULT NULL COMMENT '银行账号' AFTER `live_address`,
-  ADD COLUMN `subsidy_amount` DECIMAL(10,2) DEFAULT NULL COMMENT '当前应发金额(元/月)' AFTER `bank_account`,
-  ADD COLUMN `family_condition` VARCHAR(1000) DEFAULT NULL COMMENT '家庭情况描述' AFTER `remark`,
-  ADD COLUMN `health_assessment` VARCHAR(1000) DEFAULT NULL COMMENT '身体评估结果' AFTER `family_condition`;
+ALTER TABLE `person` ADD COLUMN `bank_account` TEXT DEFAULT NULL;
+ALTER TABLE `person` ADD COLUMN `subsidy_amount` REAL DEFAULT NULL;
+ALTER TABLE `person` ADD COLUMN `family_condition` TEXT DEFAULT NULL;
+ALTER TABLE `person` ADD COLUMN `health_assessment` TEXT DEFAULT NULL;
 
 -- 发放金额区间筛选需要排序/范围扫描
 CREATE INDEX `idx_person_subsidy` ON `person` (`subsidy_amount`);
@@ -21,21 +20,18 @@ CREATE INDEX `idx_person_subsidy` ON `person` (`subsidy_amount`);
 -- 2) 残疾人专属档案（一人一行，与 person 一对一）
 -- -------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `person_disability` (
-  `id`                BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `person_id`         BIGINT       NOT NULL COMMENT '人员ID',
-  `disability_type`   VARCHAR(64)  DEFAULT NULL COMMENT '残疾类别(视力/听力/言语/肢体/智力/精神/多重)',
-  `disability_level`  VARCHAR(16)  DEFAULT NULL COMMENT '残疾等级:LEVEL_1/LEVEL_2/LEVEL_3/LEVEL_4',
-  `disability_card`   VARCHAR(64)  DEFAULT NULL COMMENT '残疾人证号',
-  `guardian_name`     VARCHAR(64)  DEFAULT NULL COMMENT '监护人姓名',
-  `guardian_phone`    VARCHAR(20)  DEFAULT NULL COMMENT '监护人手机号',
-  `remark`            VARCHAR(500) DEFAULT NULL COMMENT '备注',
-  `created_at`        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  `updated_at`        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_pd_person` (`person_id`),
-  KEY `idx_pd_level` (`disability_level`),
-  KEY `idx_pd_guardian` (`guardian_name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='残疾人专项档案表(与人员一对一)';
+`id` INTEGER PRIMARY KEY AUTOINCREMENT,
+`person_id` INTEGER NOT NULL,
+`disability_type` TEXT DEFAULT NULL,
+`disability_level` TEXT DEFAULT NULL,
+`disability_card` TEXT DEFAULT NULL,
+`guardian_name` TEXT DEFAULT NULL,
+`guardian_phone` TEXT DEFAULT NULL,
+`remark` TEXT DEFAULT NULL,
+`created_at` TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+`updated_at` TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+UNIQUE (`person_id`)
+);
 
 -- -------------------------------------------------------------
 -- 3) 特困供养方式：新增两个子标签，与既有「特困供养对象」并存
@@ -46,7 +42,7 @@ INSERT INTO `tag_definition`
 (`category_id`,`name`,`code`,`alias`,`color`,`description`,`object_type`,`allow_duplicate`,`is_sensitive`,`need_audit`,`enabled`) VALUES
   (4,'集中供养特困人员','EXTREME_POVERTY_CENTRALIZED','集中供养','#C2410C','特困人员中由供养机构集中照料供养','PERSON',0,1,1,1),
   (4,'分散供养特困人员','EXTREME_POVERTY_DISPERSED','分散供养','#F76B15','特困人员中居家分散供养','PERSON',0,1,1,1)
-  ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `description` = VALUES(`description`);
+  ON CONFLICT(code) DO UPDATE SET `name` = excluded.`name`, `description` = excluded.`description`;
 
 -- -------------------------------------------------------------
 -- 4) 字典：残疾等级、特困供养方式（先删后插，可重复执行）
@@ -59,3 +55,8 @@ INSERT INTO `sys_dict` (`dict_type`,`dict_label`,`dict_value`,`sort`) VALUES
   ('disability_level','四级（轻度）','LEVEL_4',4),
   ('extreme_poverty_mode','集中供养','CENTRALIZED',1),
   ('extreme_poverty_mode','分散供养','DISPERSED',2);
+CREATE TRIGGER IF NOT EXISTS `trg_person_disability_updated_at` AFTER UPDATE ON `person_disability` FOR EACH ROW WHEN NEW.`updated_at` IS OLD.`updated_at` BEGIN UPDATE `person_disability` SET `updated_at` = datetime('now','localtime') WHERE `id` = NEW.`id`; END;
+
+CREATE INDEX IF NOT EXISTS `idx_pd_level` ON `person_disability` (`disability_level`);
+
+CREATE INDEX IF NOT EXISTS `idx_pd_guardian` ON `person_disability` (`guardian_name`);

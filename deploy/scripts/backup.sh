@@ -1,529 +1,347 @@
 #!/usr/bin/env bash
 # =============================================================
-# 备份脚本（数据库 + 附件，两份必须成对）
+# 单容器部署备份脚本（v2.9.0+：SQLite + 上传附件）
 #
 # 用法：
-#   ./backup.sh              # 备份（与老版本行为一致），并按 GFS 策略清理旧备份
-#   ./backup.sh --verify     # 备份后立刻把 SQL 恢复到临时库自检（升级前/定时任务建议加）
-#   ./backup.sh --help
+#   ./backup.sh
 #
-# 输出：
-#   backups/<MYSQL_DATABASE>_YYYYMMDD_HHMMSS.sql.gz   —— 数据库
-#   backups/uploads_YYYYMMDD_HHMMSS.tar.gz            —— 附件（现场照片/合同扫描件）
-#   backups/manifest.txt                              —— 每次备份追加一行（时间戳/文件名/大小/sha256/校验结果）
+# 输出：${BACKUP_DIR:-$BACKUP_DIR_HOST}/<时间戳>/，包含
+#   village.db       SQLite 在线热备（容器内 /app/scripts/db-backup.mjs，应用无需停机）
+#   uploads.tar.gz   上传目录打包（UPLOAD_DIR_HOST 存在时才生成；归档内为目录内容）
+#   SHA256SUMS       sha256 校验清单（village.db / uploads.tar.gz）
+#   manifest.txt     本次备份的元信息与校验结果
 #
-# 为什么必须一起备份：附件的**归属信息在数据库里**（file_info 的 biz_type/biz_id
-# 决定这张照片是谁的）。只备份图片，恢复到别的机器上就只剩下一堆文件，
-# 「这个人的现场照片」这一屏会是空的；只备份数据库，则照片文件全部丢失、找不回来。
+# 环境变量（一般写在 deploy/.env）：
+#   BACKUP_DIR_HOST  宿主机备份根目录（默认 ./backups，挂到容器 /app/backups）
+#   BACKUP_DIR       仅本脚本：自定义备份输出根目录，覆盖 BACKUP_DIR_HOST；
+#                    相对路径按 deploy/ 解析。若它不在容器的 /app/backups 挂载内，
+#                    脚本改用同镜像一次性容器（以当前用户 uid 运行）挂载
+#                    BACKUP_DIR:/app/backups 与 DATA_DIR_HOST:/app/data:ro 来完成备份。
+#   BACKUP_KEEP      保留最近 N 份有效备份（含 manifest.txt 的 <时间戳>/ 目录），默认 7；
+#                    0 表示不清理。更早的备份目录会被删除。
+#   DATA_DIR_HOST    数据库所在宿主机目录（默认 ./data）
+#   UPLOAD_DIR_HOST  上传目录（默认 ./uploads）
 #
-# 本次改造的四个约定（每条都对应一个曾经踩过/迟早会踩的坑）：
-#   1) 原子落盘：先写 <最终文件名>.tmp，成功后再 mv 成正式名字。中途失败就删掉 .tmp
-#      并非零退出——半个 gzip 文件看起来也是「一个备份」，只有真去恢复时才会发现坏了。
-#   2) --verify：把刚写好的 SQL 导入临时库 _verify_<时间戳>，数表数量 + 查 person，
-#      验证失败就把该文件改名成 .bad 并以非零退出，避免「备份存在但不可恢复」。
-#   3) GFS 保留：最近 7 天 + 4 周 + 12 月，用**文件名里的时间戳**判断，不用 mtime
-#      （rsync -a / 解包 / 复制到别处都会改 mtime，按 mtime 删会误删或误留）。
-#   4) 异地副本可选：配了 BACKUP_RCLONE_REMOTE 就 rclone 推一份；没配或没装 rclone
-#      只打印一行提示并继续——备份本身成功，不应该因为异地链路抖一下就整体失败
-#      （update.sh 会把 backup.sh 的非零退出当成「不能升级」）。
-#
-# 建议通过 crontab 定期执行，并把 backups 目录同步到独立存储（另一台机器/NAS/移动硬盘）。
+# 说明：SQLite 备份用容器内在线备份 API，不需要停容器，也请不要直接 cp 正在写的库。
+#      备份失败/校验失败时非零退出；未完成的备份目录会保留但不含 manifest.txt，
+#      不会被保留策略当作有效备份。
 # =============================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEPLOY_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# 允许用环境变量覆盖备份目录（默认 deploy/backups）；doctor.sh 读的是同一个默认值
-BACKUP_DIR="${BACKUP_DIR:-${DEPLOY_DIR}/backups}"
-# 与 docker-compose.yml 的 container_name 一致（改 compose 时这里要一起改）
-CONTAINER="vp-mysql"
-
-ENV_FILE="${DEPLOY_DIR}/.env"
+DEPLOY_DIR="$(dirname "$SCRIPT_DIR")"
+ENV_FILE="$DEPLOY_DIR/.env"
+cd "$DEPLOY_DIR"
 
 usage() {
-  cat <<'USAGE'
-用法: ./backup.sh [--verify]
-  （不带参数 = 备份数据库 + 附件，并按 GFS 策略清理旧备份）
-  --verify  备份完成后把 SQL 恢复到临时库自检，失败则把备份改名 .bad 并以非零退出
-  --help    显示本帮助
-USAGE
+  cat >&2 <<'EOF'
+用法: ./backup.sh
+
+把 SQLite 数据库与上传附件备份到 <BACKUP_DIR_HOST 或 BACKUP_DIR>/<时间戳>/：
+  village.db  uploads.tar.gz  SHA256SUMS  manifest.txt
+
+环境变量（可写在 deploy/.env）：
+  BACKUP_DIR_HOST  宿主机备份根目录（默认 ./backups）
+  BACKUP_DIR       仅本脚本：覆盖备份输出根目录（相对路径按 deploy/ 解析）
+  BACKUP_KEEP      保留最近 N 份备份，默认 7；0 表示不清理
+  DATA_DIR_HOST    数据库所在宿主机目录（默认 ./data）
+  UPLOAD_DIR_HOST  上传目录（默认 ./uploads）
+
+示例:
+  ./scripts/backup.sh
+  BACKUP_DIR=/mnt/backup/village BACKUP_KEEP=14 ./scripts/backup.sh
+EOF
 }
 
-# ---- 参数解析：只认 --verify / --help，其余一律报错退出（避免拼错参数却静默按老行为跑）----
-DO_VERIFY=0
-for arg in "$@"; do
-  case "$arg" in
-    --verify) DO_VERIFY=1 ;;
-    -h|--help) usage; exit 0 ;;
-    *)
-      echo "[backup] ❌ 未知参数：$arg" >&2
-      usage >&2
-      exit 2
-      ;;
+read_env() {
+  local key="$1" def="${2:-}" line val env_val=""
+  if [ "${!key+x}" = "x" ]; then env_val="${!key}"; fi
+  if [ -n "$env_val" ]; then printf '%s' "$env_val"; return 0; fi
+  if [ -f "$ENV_FILE" ]; then
+    line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}=" "$ENV_FILE" 2>/dev/null | tail -n1 || true)"
+    if [ -n "$line" ]; then
+      val="${line#*=}"
+      val="${val%$'\r'}"
+      case "$val" in
+        \"*\") val="${val#\"}"; val="${val%\"}" ;;
+        \'*\') val="${val#\'}"; val="${val%\'}" ;;
+      esac
+      if [ -n "$val" ]; then printf '%s' "$val"; return 0; fi
+    fi
+  fi
+  printf '%s' "$def"
+}
+
+abspath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$DEPLOY_DIR" "$1" ;;
   esac
-done
-
-# 从 .env 读取数据库名、root 密码与附件目录
-if [[ -f "$ENV_FILE" ]]; then
-  set -a; source "$ENV_FILE"; set +a
-fi
-DB_NAME="${MYSQL_DATABASE:-village_population}"
-ROOT_PWD="${MYSQL_ROOT_PASSWORD:?缺少 MYSQL_ROOT_PASSWORD，请在 .env 中配置}"
-
-# 附件目录：宿主机上的真实路径，与 docker-compose.yml 里的绑载保持一致。
-# 相对路径按 deploy/ 解析（compose 的相对路径也是这个基准）。
-UPLOAD_HOST_DIR="${UPLOAD_DIR_HOST:-./data/uploads}"
-if [[ "$UPLOAD_HOST_DIR" != /* ]]; then
-  # ${...#./} 只是把 "./data/uploads" 拼成 "deploy/data/uploads" 而不是 "deploy/./data/uploads"，
-  # 纯为了日志和 manifest 里的路径好看、好复制
-  UPLOAD_HOST_DIR="${DEPLOY_DIR}/${UPLOAD_HOST_DIR#./}"
-fi
-
-# ---- 保留策略参数（GFS）----
-# 都做成可覆盖，且做一次整数校验：这些值会进 (( )) 算术，写错会让脚本直接报语法错。
-GFS_DAILY="${BACKUP_GFS_DAILY:-7}"
-GFS_WEEKLY="${BACKUP_GFS_WEEKLY:-4}"
-GFS_MONTHLY="${BACKUP_GFS_MONTHLY:-12}"
-# 24 小时内的备份一律保留：update.sh 会在升级前调一次 backup.sh，
-# 若同一天连跑两次升级，纯 GFS 会把「上一次升级前」那份当成「当天较早的备份」删掉，
-# 而那恰恰是最该留的一份。多留一天的成本远小于丢一份升级前快照。
-GFS_MIN_AGE_HOURS="${BACKUP_GFS_MIN_AGE_HOURS:-24}"
-for _v in GFS_DAILY GFS_WEEKLY GFS_MONTHLY GFS_MIN_AGE_HOURS; do
-  if [[ ! "${!_v}" =~ ^[0-9]+$ ]]; then
-    echo "[backup] ⚠️  ${_v}=${!_v} 不是整数，已回退默认值" >&2
-    case "$_v" in
-      GFS_DAILY) GFS_DAILY=7 ;;
-      GFS_WEEKLY) GFS_WEEKLY=4 ;;
-      GFS_MONTHLY) GFS_MONTHLY=12 ;;
-      GFS_MIN_AGE_HOURS) GFS_MIN_AGE_HOURS=24 ;;
-    esac
-  fi
-done
-
-# BACKUP_KEEP_DAYS 是旧版本的「按天数删」，已废弃；这里显式提示，避免以为它还在生效
-if [[ -n "${BACKUP_KEEP_DAYS:-}" ]]; then
-  echo "[backup] ⚠️  BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS} 已不再使用（改为 GFS：天/周/月），该变量可以删掉"
-fi
-
-mkdir -p "$BACKUP_DIR"
-STAMP="$(date +%Y%m%d_%H%M%S)"
-OUT_FILE="${BACKUP_DIR}/${DB_NAME}_${STAMP}.sql.gz"
-FILES_FILE="${BACKUP_DIR}/uploads_${STAMP}.tar.gz"
-# 先写同目录临时文件，成功后再 mv 原子落盘：中途失败不会留下半截的“备份”。
-# 注意 .tmp 后缀不会被 GFS 清理和 manifest 认成备份（它们的文件名模式都以 .gz 结尾），
-# 所以万一被 kill -9 留下一个 .tmp，也只是个垃圾文件，不会被误当成有效备份。
-DB_TMP="${OUT_FILE}.tmp"
-FILES_TMP="${FILES_FILE}.tmp"
-
-# ---- docker compose 调用方式（与 healthcheck.sh 保持一致）----
-DC=(docker compose -f "${DEPLOY_DIR}/docker-compose.yml")
-if [[ -f "$ENV_FILE" ]]; then
-  DC+=(--env-file "$ENV_FILE")
-fi
-
-# 临时校验库：非空表示「可能已建出来」，退出时必须 DROP
-VERIFY_DB=""
-
-# 在 mysql 服务里执行一条 SQL（-T 关掉伪终端，管道/脚本里必须）
-verify_sql() {
-  "${DC[@]}" exec -T -e MYSQL_PWD="$ROOT_PWD" mysql \
-    mysql -uroot -N -B --default-character-set=utf8mb4 -e "$1"
 }
 
-# 把备份流式导入指定库
-verify_import() {
-  gunzip -c "$OUT_FILE" \
-    | "${DC[@]}" exec -T -e MYSQL_PWD="$ROOT_PWD" mysql \
-        mysql -uroot --default-character-set=utf8mb4 "$1"
-}
-
-# 删除临时校验库。trap 里也会调，所以先清空 VERIFY_DB 再 DROP，避免重复/递归触发。
-drop_verify_db() {
-  local db="$VERIFY_DB"
-  [[ -n "$db" ]] || return 0
-  VERIFY_DB=""
-  if ! verify_sql "DROP DATABASE IF EXISTS \`${db}\`" >/dev/null 2>&1; then
-    echo "[backup] ⚠️  临时校验库 ${db} 删除失败，请手动执行：DROP DATABASE \`${db}\`;" >&2
+compute_sha256() {
+  local f="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$f" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$f" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$f" | awk '{print $NF}'
+  else
+    return 1
   fi
 }
 
-cleanup_tmp() {
-  rm -f "$DB_TMP" "$FILES_TMP"
+file_size() {
+  stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" | tr -d ' '
 }
 
-# EXIT trap 统一收尾：无论成功、失败、set -e 触发还是 Ctrl-C，都会走到这里。
-# （bash 在收到 INT/TERM 时也会执行 EXIT trap，所以临时库不会残留。）
-# 注意 trap 里不要 exit，否则会覆盖真实的退出码。
-on_exit() {
-  drop_verify_db
-  cleanup_tmp
+DEST=""
+VERIFY_LOG=""
+cleanup() {
+  if [ -n "$VERIFY_LOG" ]; then rm -f "$VERIFY_LOG" 2>/dev/null || true; fi
+  if [ -n "$DEST" ]; then rm -f "${DEST}/.uploads.tar.gz.tmp" 2>/dev/null || true; fi
 }
-trap on_exit EXIT
+trap cleanup EXIT
 
-# 清理上次被 kill -9 留下的 .tmp（只清 1 天以前的，绝不会碰到正在跑的那份）
-find "$BACKUP_DIR" -maxdepth 1 -name '*.tmp' -mtime +1 -delete 2>/dev/null || true
+abort_backup() {
+  echo "[backup] ❌ $1" >&2
+  if [ -n "$DEST" ] && [ -d "$DEST" ]; then
+    echo "[backup] ⚠️ 未完成的备份目录保留在 ${DEST}（无 manifest.txt，不算有效备份，也不会被保留策略保留）；确认后可手动删除。" >&2
+  fi
+  exit 1
+}
 
-echo "[backup] 1/2 备份数据库 ${DB_NAME} ..."
-# 通过 MYSQL_PWD 环境变量传密码，避免密码出现在进程命令行（ps 可见）
-if ! docker exec -e MYSQL_PWD="$ROOT_PWD" "$CONTAINER" \
-  mysqldump -uroot --single-transaction --quick --routines --triggers "$DB_NAME" \
-  | gzip > "$DB_TMP"; then
-  echo "[backup] ❌ 数据库备份失败（mysqldump/gzip 非零退出），已删除半成品 $DB_TMP" >&2
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+if [ $# -gt 0 ]; then
+  echo "[backup] ❌ 本脚本不接受位置参数（如需自定义输出目录请用环境变量 BACKUP_DIR）" >&2
+  usage
+  exit 2
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "[backup] ❌ 未找到 docker 命令。" >&2
   exit 1
 fi
-# mv 是同目录 rename，原子：要么看到旧名字，要么看到完整的新文件，不会看到半截
-mv -f "$DB_TMP" "$OUT_FILE"
-echo "[backup]     完成：$OUT_FILE ($(du -h "$OUT_FILE" | cut -f1))"
+if ! docker compose version >/dev/null 2>&1; then
+  echo "[backup] ❌ 当前 docker 不支持 'docker compose'（需要 Docker Compose v2 插件）。" >&2
+  exit 1
+fi
 
-echo "[backup] 2/2 备份附件目录 $UPLOAD_HOST_DIR ..."
-if [[ -d "$UPLOAD_HOST_DIR" ]]; then
-  # -C 到父目录再打包，包里就是 uploads/ 这一层，恢复时解到哪都不会散落一地
-  if ! tar -czf "$FILES_TMP" -C "$(dirname "$UPLOAD_HOST_DIR")" "$(basename "$UPLOAD_HOST_DIR")"; then
-    echo "[backup] ❌ 附件打包失败，已删除半成品 $FILES_TMP" >&2
-    exit 1
-  fi
-  mv -f "$FILES_TMP" "$FILES_FILE"
-  COUNT="$(find "$UPLOAD_HOST_DIR" -type f | wc -l | tr -d ' ')"
-  echo "[backup]     完成：$FILES_FILE（$COUNT 个文件，$(du -h "$FILES_FILE" | cut -f1)）"
+KEEP_RAW="$(read_env BACKUP_KEEP 7)"
+case "$KEEP_RAW" in
+  ''|*[!0-9]*)
+    echo "[backup] ❌ BACKUP_KEEP 必须是非负整数（当前值: '${KEEP_RAW}'）。" >&2
+    exit 2
+    ;;
+esac
+KEEP="$KEEP_RAW"
+
+DATA_HOST="$(abspath "$(read_env DATA_DIR_HOST ./data)")"
+UPLOAD_HOST="$(abspath "$(read_env UPLOAD_DIR_HOST ./uploads)")"
+BACKUP_HOST="$(abspath "$(read_env BACKUP_DIR_HOST ./backups)")"
+BACKUP_DIR_OVERRIDE="$(read_env BACKUP_DIR '')"
+if [ -n "$BACKUP_DIR_OVERRIDE" ]; then
+  BACKUP_ROOT="$(abspath "$BACKUP_DIR_OVERRIDE")"
 else
-  echo "[backup]     跳过：目录还不存在（还没上传过附件），绑载路径：$UPLOAD_HOST_DIR"
+  BACKUP_ROOT="$BACKUP_HOST"
 fi
 
-# =============================================================
-# manifest.txt：每次备份追加两行（数据库 + 附件），方便日后核对
-# 「这个文件是不是当初那份」——sha256 是唯一能证明的办法。
-# 列：时间戳 <TAB> 文件名 <TAB> 大小(字节) <TAB> sha256 <TAB> 校验结果(YES/NO/SKIP)
-# 定义放在这里（--verify 之前），因为校验失败分支也要写一行 verified=NO 再退出。
-# =============================================================
-MANIFEST="${BACKUP_DIR}/manifest.txt"
-
-sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
-  else
-    echo "NA"
-  fi
-}
-
-manifest_add() {
-  local f="$1" result="$2" size sha
-  [[ -f "$f" ]] || return 0
-  size="$(wc -c < "$f" | tr -d ' ')"
-  sha="$(sha256_of "$f")"
-  if [[ ! -f "$MANIFEST" ]]; then
-    printf '# 时间戳\t文件名\t大小(字节)\tsha256\t校验结果\n' >> "$MANIFEST"
-  fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$STAMP" "$(basename "$f")" "$size" "${sha:-NA}" "$result" >> "$MANIFEST"
-}
-
-# =============================================================
-# --verify：把刚写好的 SQL 恢复到临时库，实测「这份文件真的能恢复」
-# 校验点：临时库里至少 10 张表（V001 就建了 20+ 张，明显少于这个数说明导入被截断）
-#         + person 表能查出 COUNT(*)（核心业务表存在且可读）
-# 临时库名带时间戳，绝不碰业务库；无论成功失败都由 trap 保证 DROP。
-# 前提：MySQL 未开 GTID（compose 里的 mysql:8.0 没设 gtid_mode，默认 OFF）。
-#       若将来开了 GTID，dump 里会带 SET @@GLOBAL.GTID_PURGED，导入会报错而误判备份为坏，
-#       那时要给 mysqldump 加 --set-gtid-purged=OFF。
-# =============================================================
-VERIFY_RESULT="SKIP"
-if [[ "$DO_VERIFY" -eq 1 ]]; then
-  VERIFY_DB="_verify_${STAMP}"
-  echo "[backup] 校验：把 $(basename "$OUT_FILE") 导入临时库 ${VERIFY_DB} ..."
-  VERIFY_RESULT="NO"
-  if ! verify_sql "CREATE DATABASE \`${VERIFY_DB}\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"; then
-    # 建库都没成功，没有东西可 DROP，清空标记避免 trap 打无关告警
-    VERIFY_DB=""
-    echo "[backup] ❌ 临时库创建失败（检查 mysql 服务是否在跑、root 密码是否正确）" >&2
-  elif ! verify_import "$VERIFY_DB"; then
-    echo "[backup] ❌ 导入临时库失败（备份文件可能被截断/损坏）" >&2
-  else
-    TBL_CNT="$(verify_sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${VERIFY_DB}'" 2>/dev/null || true)"
-    TBL_CNT="${TBL_CNT//[[:space:]]/}"
-    PERSON_CNT="$(verify_sql "SELECT COUNT(*) FROM \`${VERIFY_DB}\`.person" 2>/dev/null || true)"
-    PERSON_CNT="${PERSON_CNT//[[:space:]]/}"
-    if [[ ! "$TBL_CNT" =~ ^[0-9]+$ ]]; then
-      echo "[backup] ❌ 校验失败：查不到临时库的表数量（输出：${TBL_CNT:-空}）" >&2
-    elif (( 10#$TBL_CNT < 10 )); then
-      # 10# 强制十进制：[[ "08" -lt 10 ]] 会按八进制解析而报 "value too great for base"
-      echo "[backup] ❌ 校验失败：临时库只有 ${TBL_CNT} 张表（期望 >= 10），导入可能不完整" >&2
-    elif [[ ! "$PERSON_CNT" =~ ^[0-9]+$ ]]; then
-      echo "[backup] ❌ 校验失败：person 表 COUNT(*) 查不出来（输出：${PERSON_CNT:-空}）" >&2
-    else
-      VERIFY_RESULT="YES"
-      echo "[backup]     校验通过：${TBL_CNT} 张表，person ${PERSON_CNT} 行"
-    fi
-  fi
-  # 校验完立刻删临时库（trap 只是兜底）
-  drop_verify_db
-  if [[ "$VERIFY_RESULT" != "YES" ]]; then
-    BAD_FILE="${OUT_FILE}.bad"
-    if mv -f "$OUT_FILE" "$BAD_FILE"; then
-      echo "[backup] ❌ 已把本次数据库备份标记为 .bad：$(basename "$BAD_FILE")（不会被当成有效备份）" >&2
-    else
-      BAD_FILE="$OUT_FILE"
-      echo "[backup] ❌ 标记 .bad 失败，请手动处理：$OUT_FILE" >&2
-    fi
-    # 附件包不删：照片本身没坏，留着还能人工抢救；但要明确告警「这一对不成对」
-    echo "[backup] ⚠️  附件包 $(basename "$FILES_FILE") 已保留，但数据库备份不可用，请勿把这一对当作有效备份" >&2
-    manifest_add "$BAD_FILE" "NO"
-    manifest_add "$FILES_FILE" "SKIP"
-    echo "[backup] ❌ 本次备份校验未通过，退出码 1（旧备份与清理逻辑都没有执行）" >&2
-    exit 1
-  fi
+echo "[backup] 1/5 预检（容器状态、目录、权限）..."
+RUNNING="$(docker inspect --format '{{.State.Running}}' vp-app 2>/dev/null || true)"
+if [ "$RUNNING" != "true" ]; then
+  echo "[backup] ❌ 容器 vp-app 未在运行，无法做 SQLite 在线备份。" >&2
+  echo "[backup] 请先启动：docker compose up -d（或 ./scripts/update.sh），再执行本脚本。" >&2
+  exit 1
+fi
+IMAGE_REF="$(docker inspect --format '{{.Config.Image}}' vp-app 2>/dev/null || true)"
+if [ -z "$IMAGE_REF" ]; then
+  echo "[backup] ❌ 无法读取 vp-app 的镜像引用（docker inspect 失败）。" >&2
+  exit 1
+fi
+if ! docker exec vp-app test -f /app/scripts/db-backup.mjs >/dev/null 2>&1; then
+  echo "[backup] ❌ 运行中的 vp-app 镜像里没有 /app/scripts/db-backup.mjs。" >&2
+  echo "[backup] 请确认使用 v2.9.0+ 单容器镜像（旧三容器镜像不支持本备份脚本）。" >&2
+  exit 1
 fi
 
-# manifest 追加两行（数据库 + 附件）。函数定义在上方「manifest.txt」小节，
-# 之所以提前定义：--verify 失败的分支里也要写一行 verified=NO，而那条路径在 exit 之前。
-manifest_add "$OUT_FILE" "$VERIFY_RESULT"
-manifest_add "$FILES_FILE" "SKIP"
-echo "[backup] manifest 已追加：$MANIFEST"
-
-# =============================================================
-# 异地副本（可选）
-# 未配置 / 没装 rclone → 只打印一行提示并继续，绝不因此失败：
-# 本地备份已经落盘，而 update.sh 把 backup.sh 的非零退出当作「禁止升级」，
-# 让异地链路抖动去阻塞升级是更糟的选择。
-# 想「异地失败就失败」的话设 BACKUP_RCLONE_STRICT=1。
-# =============================================================
-RCLONE_OK=1
-# 区分「跳过」和「推送成功」：两者退出码都是 0（不能因为没配异地备份就阻塞升级），
-# 但收尾提示必须说清楚，否则运维会以为备份已经异地冗余了
-RCLONE_SKIPPED=0
-remote_copy() {
-  local remote="${BACKUP_RCLONE_REMOTE:-}" f failed=0
-  if [[ -z "$remote" ]]; then
-    echo "[backup] 未配置异地备份（BACKUP_RCLONE_REMOTE），跳过"
-    RCLONE_SKIPPED=1
-    return 0
-  fi
-  if ! command -v rclone >/dev/null 2>&1; then
-    echo "[backup] 未配置异地备份（BACKUP_RCLONE_REMOTE=${remote}），跳过：本机没有 rclone 命令" >&2
-    RCLONE_SKIPPED=1
-    return 0
-  fi
-  for f in "$OUT_FILE" "$FILES_FILE"; do
-    [[ -f "$f" ]] || continue
-    if rclone copy "$f" "$remote" 2>/dev/null; then
-      echo "[backup]     异地副本已推送：$(basename "$f") → ${remote}"
-    else
-      echo "[backup] ⚠️  异地副本推送失败：$(basename "$f") → ${remote}（本地备份仍然有效）" >&2
-      failed=1
-    fi
-  done
-  return "$failed"
-}
-
-if ! remote_copy; then
-  RCLONE_OK=0
-  if [[ "${BACKUP_RCLONE_STRICT:-0}" == "1" ]]; then
-    echo "[backup] ❌ BACKUP_RCLONE_STRICT=1 且异地副本失败，按失败退出" >&2
-    exit 1
-  fi
+# 输出根目录（宿主机）与本次时间戳目录
+if ! mkdir -p "$BACKUP_ROOT" 2>/dev/null; then
+  echo "[backup] ❌ 无法创建备份根目录 ${BACKUP_ROOT}，请检查路径与权限。" >&2
+  exit 1
 fi
+TS="$(date +%Y%m%d-%H%M%S)"
+n=1
+while [ -e "${BACKUP_ROOT}/${TS}" ]; do
+  n=$((n + 1))
+  TS="$(date +%Y%m%d-%H%M%S)-${n}"
+done
+DEST="${BACKUP_ROOT}/${TS}"
+if ! mkdir -p "$DEST" 2>/dev/null; then
+  echo "[backup] ❌ 无法创建备份目录 ${DEST}，请检查权限。" >&2
+  exit 1
+fi
+CT_DEST="/app/backups/${TS}/village.db"
 
-# 旧的「远端目录校验」仍然保留（老部署可能已经配了挂载好的独立存储）：
-# 配了 BACKUP_REMOTE_DIR 就要求本次两份文件都在里面，否则中止清理，
-# 避免「本地删了、远端其实没有」。
-if [[ -n "${BACKUP_REMOTE_DIR:-}" ]]; then
-  if [[ ! -d "$BACKUP_REMOTE_DIR" || ! -r "$BACKUP_REMOTE_DIR" ]]; then
-    echo "[backup] ❌ BACKUP_REMOTE_DIR 不可读：${BACKUP_REMOTE_DIR}；已中止清理旧备份" >&2
-    exit 1
-  fi
-  if [[ ! -f "${BACKUP_REMOTE_DIR%/}/$(basename "$OUT_FILE")" || ! -f "${BACKUP_REMOTE_DIR%/}/$(basename "$FILES_FILE")" ]]; then
-    echo "[backup] ❌ 远端缺少本次时间戳文件 $(basename "$OUT_FILE") / $(basename "$FILES_FILE")；已中止清理旧备份" >&2
-    exit 1
-  fi
-  echo "[backup] 远端校验通过：${BACKUP_REMOTE_DIR}，将继续清理本地旧备份"
+# 默认走 `docker exec vp-app`，要求 BACKUP_DIR_HOST 对容器 uid 1000 可写；
+# BACKUP_DIR 覆盖到挂载之外的目录时，改用一次性容器并以当前用户 uid 运行。
+USE_HELPER=0
+if [ "$BACKUP_ROOT" != "$BACKUP_HOST" ]; then
+  USE_HELPER=1
+  echo "[backup] 注意：BACKUP_DIR=${BACKUP_ROOT} 不是 compose 挂载的备份根目录（${BACKUP_HOST}），"
+  echo "[backup]       将改用同镜像一次性容器（以当前用户 $(id -u):$(id -g) 运行）挂载该目录完成备份。"
 else
-  echo "[backup] ⚠️  未配置 BACKUP_REMOTE_DIR：无法校验远端副本，以下仅按本地保留策略清理"
+  if [ "$(id -u)" = "0" ]; then
+    chown 1000:1000 "$DEST" 2>/dev/null || true
+  fi
+  if ! docker exec vp-app test -w "/app/backups/${TS}" >/dev/null 2>&1; then
+    echo "[backup] ❌ 容器内用户 node(uid 1000) 无法写入备份目录 ${DEST}。" >&2
+    echo "[backup] 修复：sudo chown -R 1000:1000 \"${BACKUP_ROOT}\"；若当前宿主机用户不是 root/1000，" >&2
+    echo "[backup]       建议以 root 运行本脚本：sudo ./scripts/backup.sh（root 运行时会自动设置目录属主）。" >&2
+    exit 1
+  fi
 fi
 
-# =============================================================
-# GFS 保留策略（替代原来的 find -mtime 简单删除）
-#
-# 为什么按文件名时间戳而不按 mtime：备份目录会被 rsync/scp/解包/复制，
-# 这些操作都会把 mtime 改成「复制那一刻」，按 mtime 判断就会出现
-# 「刚复制过来的半年前的备份被当成新的留下、真正新的被删」。
-#
-# 保留集合 = 下面三者的并集（每组备份以时间戳为单位，数据库与附件同生同灭）：
-#   日：最近 GFS_DAILY(7) 个「有备份的日期」，每天保留最新的那一个
-#   周：最近 GFS_WEEKLY(4) 个 ISO 周，每周保留最后一个（周备份）
-#   月：最近 GFS_MONTHLY(12) 个月，每月保留最后一个（月备份）
-# 额外安全网：GFS_MIN_AGE_HOURS(24) 小时内的备份一律不删（见上面 update.sh 的说明）。
-# =============================================================
-
-# 从文件名解析时间戳：<DB>_YYYYMMDD_HHMMSS.sql.gz / uploads_YYYYMMDD_HHMMSS.tar.gz
-stamp_of() {
-  local b
-  b="$(basename "$1")"
-  if [[ "$b" =~ ^uploads_([0-9]{8}_[0-9]{6})\.tar\.gz$ ]]; then
-    echo "${BASH_REMATCH[1]}"
-    return 0
+run_db_tool() {
+  local tool="$1" target="$2"
+  if [ "$USE_HELPER" -eq 1 ]; then
+    docker run --rm --user "$(id -u):$(id -g)" \
+      -v "${BACKUP_ROOT}:/app/backups" \
+      -v "${DATA_HOST}:/app/data:ro" \
+      --entrypoint node "$IMAGE_REF" "/app/scripts/${tool}" "$target"
+  else
+    docker exec vp-app node "/app/scripts/${tool}" "$target"
   fi
-  if [[ "$b" =~ _([0-9]{8}_[0-9]{6})\.sql\.gz$ ]]; then
-    echo "${BASH_REMATCH[1]}"
-    return 0
+}
+
+echo "[backup] 2/5 SQLite 在线备份 → village.db ..."
+if ! run_db_tool db-backup.mjs "$CT_DEST"; then
+  abort_backup "SQLite 在线备份失败（db-backup.mjs 非零退出），详见上方输出。"
+fi
+if [ ! -s "${DEST}/village.db" ]; then
+  abort_backup "db-backup.mjs 退出成功但未生成非空的 ${DEST}/village.db。"
+fi
+
+echo "[backup] 3/5 校验备份库（db-verify.mjs）..."
+VERIFY_LOG="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/vp-dbverify.$$")"
+if ! run_db_tool db-verify.mjs "$CT_DEST" >"$VERIFY_LOG" 2>&1; then
+  echo "[backup] db-verify 输出：" >&2
+  cat "$VERIFY_LOG" >&2 || true
+  abort_backup "备份库校验失败（db-verify.mjs 非零退出），该备份不可用。"
+fi
+echo "[backup]   db-verify 通过（完整性/关键表/迁移记录校验 ok）。"
+
+echo "[backup] 4/5 附件打包、生成 SHA256SUMS 与 manifest.txt ..."
+UPLOADS_INCLUDED=0
+if [ -d "$UPLOAD_HOST" ]; then
+  if ! tar -czf "${DEST}/.uploads.tar.gz.tmp" -C "$UPLOAD_HOST" .; then
+    abort_backup "附件打包失败（tar 压缩 ${UPLOAD_HOST} 出错）。"
   fi
-  return 1
-}
+  mv "${DEST}/.uploads.tar.gz.tmp" "${DEST}/uploads.tar.gz"
+  UPLOADS_INCLUDED=1
+else
+  echo "[backup]   上传目录不存在（${UPLOAD_HOST}），跳过附件打包。"
+fi
 
-# 输出「所有备份时间戳」，升序去重（数据库与附件共用同一时间戳集合）
-collect_stamps() {
-  local f s
-  for f in "$BACKUP_DIR/${DB_NAME}_"*.sql.gz "$BACKUP_DIR"/uploads_*.tar.gz; do
-    [[ -e "$f" ]] || continue
-    s="$(stamp_of "$f" || true)"
-    [[ -n "$s" ]] || continue
-    echo "$s"
-  done | sort -u
-}
+DB_HASH="$(compute_sha256 "${DEST}/village.db")" || abort_backup "无法计算 sha256（缺少 sha256sum/shasum/openssl）。"
+DB_SIZE="$(file_size "${DEST}/village.db")"
+SUMS_TMP="${DEST}/.SHA256SUMS.tmp"
+printf '%s  %s\n' "$DB_HASH" "village.db" > "$SUMS_TMP"
+UP_HASH=""
+UP_SIZE=""
+if [ "$UPLOADS_INCLUDED" -eq 1 ]; then
+  UP_HASH="$(compute_sha256 "${DEST}/uploads.tar.gz")" || abort_backup "无法计算 uploads.tar.gz 的 sha256。"
+  UP_SIZE="$(file_size "${DEST}/uploads.tar.gz")"
+  printf '%s  %s\n' "$UP_HASH" "uploads.tar.gz" >> "$SUMS_TMP"
+fi
+mv "$SUMS_TMP" "${DEST}/SHA256SUMS"
 
-# YYYYMMDD → ISO 年-周（2026-W50）。date 不支持 -d 时返回非零，调用方降级处理。
-week_key_of() {
-  local d="$1" out
-  out="$(date -d "${d:0:4}-${d:4:2}-${d:6:2}" +%G-W%V 2>/dev/null)" || return 1
-  [[ -n "$out" ]] || return 1
-  echo "$out"
-}
+# 自检刚写出的校验清单
+SUM_OK=0
+if command -v sha256sum >/dev/null 2>&1; then
+  if (cd "$DEST" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then SUM_OK=1; fi
+elif command -v shasum >/dev/null 2>&1; then
+  if (cd "$DEST" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then SUM_OK=1; fi
+else
+  SUM_OK=1
+fi
+if [ "$SUM_OK" -ne 1 ]; then
+  abort_backup "刚生成的备份文件 SHA256 自检失败（文件可能未正确落盘）。"
+fi
 
-# 取数组末尾 N 个元素的下标（「最近 N 天/周/月」）
-tail_indices() {
-  local total="$1" n="$2" i start
-  start=$(( total > n ? total - n : 0 ))
-  for (( i = start; i < total; i++ )); do
-    echo "$i"
-  done
-}
-
-apply_gfs_retention() {
-  local -a STAMPS=()
-  local s d wk mk
-  mapfile -t STAMPS < <(collect_stamps)
-  if [[ "${#STAMPS[@]}" -eq 0 ]]; then
-    echo "[backup] GFS：备份目录里还没有可统计的历史备份，跳过清理"
-    return 0
+NOW="$(date '+%Y-%m-%d %H:%M:%S %z')"
+{
+  echo "village-population 备份清单"
+  echo "================================"
+  echo "备份时间: ${NOW}"
+  echo "时间戳: ${TS}"
+  echo "应用镜像: ${IMAGE_REF}"
+  echo "容器: vp-app"
+  echo "宿主机备份目录: ${DEST}"
+  echo
+  echo "[数据库] village.db"
+  echo "  备份方式: 容器内 SQLite 在线备份（/app/scripts/db-backup.mjs）"
+  echo "  大小: ${DB_SIZE} 字节"
+  echo "  sha256: ${DB_HASH}"
+  echo "  校验结果: db-verify 通过（integrity_check=ok、quick_check=ok、关键表与 schema_migrations 已核对）"
+  echo "            SHA256SUMS 自检通过"
+  echo
+  if [ "$UPLOADS_INCLUDED" -eq 1 ]; then
+    echo "[附件] uploads.tar.gz"
+    echo "  源目录: ${UPLOAD_HOST}"
+    echo "  大小: ${UP_SIZE} 字节"
+    echo "  sha256: ${UP_HASH}"
+    echo "  校验结果: SHA256SUMS 自检通过（归档为源目录内容，不含顶层目录名）"
+  else
+    echo "[附件] 未包含（上传目录不存在: ${UPLOAD_HOST}）"
   fi
+  echo
+  echo "保留策略: 保留最近 ${KEEP} 份（BACKUP_KEEP=${KEEP}；0 表示不清理）"
+  echo "校验清单: SHA256SUMS（在备份目录内执行 sha256sum -c SHA256SUMS）"
+  echo "恢复方式: cd deploy && ./scripts/restore.sh <本备份目录>"
+} > "${DEST}/manifest.txt.tmp"
+mv "${DEST}/manifest.txt.tmp" "${DEST}/manifest.txt"
 
-  # 按「天 / 周 / 月」聚合，只记每组最新（最后）一个时间戳。
-  # STAMPS 已升序，所以后写的覆盖先写的 = 该组最后一个。
-  # 这里用 `declare -A A B` 而不是 `declare -A A=()`：后者在 bash 4.2（CentOS 7 默认）
-  # 会报 "empty compound assignment"，而函数内的 declare 本身就是局部变量，够用了。
-  declare -A DAY_NEWEST WEEK_NEWEST MONTH_NEWEST KEEP
-  local -a DAYS=() WEEKS=() MONTHS=()
-  local week_broken=0
-  for s in "${STAMPS[@]}"; do
-    d="${s:0:8}"
-    if [[ -z "${DAY_NEWEST[$d]:-}" ]]; then DAYS+=("$d"); fi
-    DAY_NEWEST[$d]="$s"
-    if wk="$(week_key_of "$d")"; then
-      if [[ -z "${WEEK_NEWEST[$wk]:-}" ]]; then WEEKS+=("$wk"); fi
-      WEEK_NEWEST[$wk]="$s"
-    else
-      week_broken=1
+echo "[backup] 5/5 按 BACKUP_KEEP=${KEEP} 清理更早的备份 ..."
+if [ "$KEEP" -gt 0 ]; then
+  backup_names=()
+  for d in "$BACKUP_ROOT"/*; do
+    [ -d "$d" ] || continue
+    [ -L "$d" ] && continue
+    [ -f "${d}/manifest.txt" ] || continue
+    name="$(basename "$d")"
+    if [[ "$name" =~ ^[0-9]{8}-[0-9]{6}(-[0-9]+)?$ ]]; then
+      backup_names+=("$name")
     fi
-    mk="${d:0:6}"
-    if [[ -z "${MONTH_NEWEST[$mk]:-}" ]]; then MONTHS+=("$mk"); fi
-    MONTH_NEWEST[$mk]="$s"
   done
-
-  local i
-  while read -r i; do
-    [[ -n "$i" ]] || continue
-    KEEP["${DAY_NEWEST[${DAYS[$i]}]}"]=1
-  done < <(tail_indices "${#DAYS[@]}" "$GFS_DAILY")
-  while read -r i; do
-    [[ -n "$i" ]] || continue
-    KEEP["${WEEK_NEWEST[${WEEKS[$i]}]}"]=1
-  done < <(tail_indices "${#WEEKS[@]}" "$GFS_WEEKLY")
-  while read -r i; do
-    [[ -n "$i" ]] || continue
-    KEEP["${MONTH_NEWEST[${MONTHS[$i]}]}"]=1
-  done < <(tail_indices "${#MONTHS[@]}" "$GFS_MONTHLY")
-
-  if [[ "$week_broken" -eq 1 ]]; then
-    echo "[backup] ⚠️  有备份时间戳解析不出 ISO 周（或本机 date 不支持 -d）：周备份一档降级（仅按天/月保留）" >&2
-  fi
-
-  # 24 小时安全网：低于这个时间戳的一律不删
-  local cutoff=""
-  cutoff="$(date -d "-${GFS_MIN_AGE_HOURS} hours" +%Y%m%d_%H%M%S 2>/dev/null || true)"
-  if [[ -z "$cutoff" ]]; then
-    echo "[backup] ⚠️  取不到 ${GFS_MIN_AGE_HOURS} 小时前的时间戳，本次不做 24 小时保护（仍按 GFS 保留）" >&2
-  fi
-
-  local -a TO_DELETE=()
-  for s in "${STAMPS[@]}"; do
-    if [[ -n "${KEEP[$s]:-}" ]]; then
-      continue
-    fi
-    # 时间戳同为 YYYYMMDD_HHMMSS 定长格式，字符串比较即时间先后
-    if [[ -n "$cutoff" && ! "$s" < "$cutoff" ]]; then
-      continue
-    fi
-    TO_DELETE+=("$s")
-  done
-
-  if [[ "${#TO_DELETE[@]}" -eq 0 ]]; then
-    echo "[backup] GFS：无需清理（保留 ${#STAMPS[@]} 组备份，规则：最近 ${GFS_DAILY} 天 / ${GFS_WEEKLY} 周 / ${GFS_MONTHLY} 月 + ${GFS_MIN_AGE_HOURS} 小时内全留）"
-    return 0
-  fi
-
-  # 先列清单再删：删备份是不可逆操作，日志里必须能看出「删了哪些」
-  echo "[backup] GFS 将删除以下 ${#TO_DELETE[@]} 组旧备份（保留最近 ${GFS_DAILY} 天 / ${GFS_WEEKLY} 周 / ${GFS_MONTHLY} 月）："
-  local f
-  for s in "${TO_DELETE[@]}"; do
-    for f in "$BACKUP_DIR/${DB_NAME}_${s}.sql.gz" "$BACKUP_DIR/uploads_${s}.tar.gz"; do
-      if [[ -f "$f" ]]; then
-        echo "[backup]     - $(basename "$f")"
+  if [ "${#backup_names[@]}" -gt "$KEEP" ]; then
+    mapfile -t sorted_names < <(printf '%s\n' "${backup_names[@]}" | sort -r)
+    removed=0
+    for name in "${sorted_names[@]:$KEEP}"; do
+      # 只删除 BACKUP_ROOT 下、名字匹配时间戳格式、且确有 manifest.txt 的目录
+      if [[ "$name" =~ ^[0-9]{8}-[0-9]{6}(-[0-9]+)?$ ]] && [ -d "${BACKUP_ROOT}/${name}" ] && [ ! -L "${BACKUP_ROOT}/${name}" ] && [ -f "${BACKUP_ROOT}/${name}/manifest.txt" ]; then
+        rm -rf "${BACKUP_ROOT:?}/${name}"
+        removed=$((removed + 1))
+        echo "[backup]   已清理旧备份：${BACKUP_ROOT}/${name}"
       fi
     done
-  done
-
-  local deleted=0
-  for s in "${TO_DELETE[@]}"; do
-    for f in "$BACKUP_DIR/${DB_NAME}_${s}.sql.gz" "$BACKUP_DIR/uploads_${s}.tar.gz"; do
-      if [[ -f "$f" ]]; then
-        if rm -f "$f"; then
-          deleted=$((deleted + 1))
-        else
-          echo "[backup] ⚠️  删除失败：$f（清理不影响本次备份结果）" >&2
-        fi
-      fi
-    done
-  done
-  echo "[backup] GFS 清理完成：删除 ${deleted} 个文件"
-
-  # .bad 文件是「校验失败」的证据，不参与自动清理，但要让运维看到
-  local bads
-  bads="$(ls -1 "$BACKUP_DIR"/*.bad 2>/dev/null || true)"
-  if [[ -n "$bads" ]]; then
-    echo "[backup] ⚠️  备份目录里有校验失败的 .bad 文件（不会自动删除，请人工确认后处理）：" >&2
-    printf '%s\n' "$bads" | while read -r f; do echo "[backup]     - $(basename "$f")" >&2; done
+    echo "[backup]   清理完成：删除 ${removed} 份旧备份，保留最近 ${KEEP} 份。"
+  else
+    echo "[backup]   当前有效备份 ${#backup_names[@]} 份，未超过 ${KEEP} 份，无需清理。"
   fi
-  return 0
-}
-
-apply_gfs_retention
-
-# 异地副本结果先说清楚：推成功了就不必再吓人；没配/没装 rclone 才强调「本地不是异地」
-if [[ "$RCLONE_OK" -ne 1 ]]; then
-  echo "[backup] ⚠️  异地副本：本次推送失败，请手动补一次（本地备份仍然有效）"
-elif [[ "$RCLONE_SKIPPED" -eq 1 ]]; then
-  echo "[backup] ⚠️  异地副本：未配置 BACKUP_RCLONE_REMOTE 或本机没有 rclone，本次没有异地副本"
 else
-  echo "[backup] ✅ 异地副本：已推送到 ${BACKUP_RCLONE_REMOTE:-}"
+  echo "[backup]   BACKUP_KEEP=0：不清理旧备份。"
 fi
 
-ls -lh "$OUT_FILE" 2>/dev/null || true
-ls -lh "$FILES_FILE" 2>/dev/null || true
-
-if [[ "$RCLONE_SKIPPED" -eq 1 ]]; then
-  echo "[backup] ⚠️  警告：本地备份不是异地备份！请务必立即把本次两份文件复制到独立存储"
-  echo "[backup]       （另一台机器/NAS/移动硬盘），或配置 BACKUP_RCLONE_REMOTE 让脚本自动推送"
+echo "[backup] ✅ 备份完成：${DEST}"
+echo "[backup]    village.db（${DB_SIZE} 字节，sha256 ${DB_HASH:0:12}…，db-verify 通过）"
+if [ "$UPLOADS_INCLUDED" -eq 1 ]; then
+  echo "[backup]    uploads.tar.gz（${UP_SIZE} 字节，sha256 ${UP_HASH:0:12}…）"
+else
+  echo "[backup]    uploads.tar.gz 未生成（上传目录不存在）"
 fi
-
-# 显式 exit 0：脚本最后一条命令若是失败的 && 列表，退出码会变成 1，
-# 而 update.sh 会把 backup.sh 的非零退出当成「备份失败，禁止升级」。
-exit 0
+echo "[backup]    SHA256SUMS、manifest.txt 已生成；保留最近 ${KEEP} 份。"
+echo "[backup] 提示：请将备份同步到独立存储（备份与本机数据同盘丢失时无法恢复）。"

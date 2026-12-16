@@ -54,10 +54,12 @@ async function acquire(
 
   // 原子抢占：键不存在时插入；存在且已过期时由下面的条件 UPDATE 接管，
   // 避免两个请求同时看到过期记录后都以为自己拿到了执行权。
+  // SQLite：ON CONFLICT DO NOTHING 插入成功时 changes=1、冲突时 changes=0，
+  // 与旧 MySQL 的无操作 ON DUPLICATE KEY UPDATE（affectedRows 1/0）语义一致。
   const [insertResult] = await pool.query<any>(
     `INSERT INTO idempotency_keys (${KEY_COLUMN}, user_id, scope, created_at, expires_at)
      VALUES (?, ?, ?, NOW(), ?)
-     ON DUPLICATE KEY UPDATE ${KEY_COLUMN} = VALUES(${KEY_COLUMN})`,
+     ON CONFLICT(${KEY_COLUMN}) DO NOTHING`,
     [key, userId, scope, expiresAt]
   );
   if (Number((insertResult as any)?.affectedRows ?? 0) === 1) {
@@ -163,11 +165,28 @@ export function idempotent(scopeName: string) {
       return originalJson(body);
     };
 
-    try {
-      await next();
-    } finally {
+    // 注意：Express 的 next() 对 async 路由处理函数会立即返回，真正写响应是在
+    // 之后某个 await 完成后。若在 next() 返回后马上恢复原方法（旧写法），路由里
+    // 稍后调用 res.json 时拦截器已经被换掉，响应永远不会落库，重复请求只能拿到
+    // 409。这里改为在响应 finish/close 时恢复；单测里的假 res 没有事件方法，
+    // 退化为 next() 结束时恢复。
+    const restore = () => {
       (res as any).status = originalStatus;
       (res as any).json = originalJson;
+    };
+    const resAny = res as any;
+    const hasEvents = typeof resAny.once === 'function';
+    if (hasEvents) {
+      resAny.once('finish', restore);
+      resAny.once('close', restore);
     }
+    try {
+      await next();
+    } catch (err) {
+      restore();
+      next(err);
+      return;
+    }
+    if (!hasEvents) restore();
   };
 }

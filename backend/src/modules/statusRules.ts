@@ -183,9 +183,9 @@ async function enableTagLink(
   if (link) {
     await conn.query(`UPDATE person_tag SET status = 'ACTIVE', expire_date = NULL WHERE id = ?`, [Number(link.id)]);
   } else {
-    // INSERT IGNORE：并发下唯一键冲突不至于把整笔状态变更回滚
+    // INSERT OR IGNORE：并发下唯一键冲突不至于把整笔状态变更回滚
     await conn.query(
-      `INSERT IGNORE INTO person_tag (person_id, tag_id, status, basis, created_by)
+      `INSERT OR IGNORE INTO person_tag (person_id, tag_id, status, basis, created_by)
        VALUES (?, ?, 'ACTIVE', ?, ?)`,
       [personId, tagId, remark.slice(0, 500), userId]
     );

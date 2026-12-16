@@ -10,7 +10,7 @@
  * 2. 可更新字段只有 6 个，家庭编号/与户主关系/人员状态**不在**其中（它们各有
  *    正确入口，从 Excel 直写会绕过一致性校验）；
  * 3. 执行必须带乐观锁（WHERE row_version = ?），不能退化成无条件覆盖；
- * 4. 撤销必须用 `<=>` 比较旧值，否则「把空改成空」会被误判成没改过；
+ * 4. 撤销必须用 NULL 安全比较（SQLite 的 `IS`）比较旧值，否则「把空改成空」会被误判成没改过；
  * 5. 执行与撤销都要写 person_change_log，否则事后查不出是谁改的。
  */
 import { describe, it, expect, afterAll } from 'vitest';
@@ -133,8 +133,8 @@ describe('更新导入：撤销', () => {
     expect(undo).toContain('UNDO_WINDOW_EXPIRED');
   });
 
-  it('按格 CAS 还原：用 <=> 而不是 =，避免「空改成空」被误判', () => {
-    expect(undo).toContain('${def.dbColumn} <=> ?');
+  it('按格 CAS 还原：用 IS 而不是 =，避免「空改成空」被误判', () => {
+    expect(undo).toContain('${def.dbColumn} IS ?');
     expect(undo).not.toContain('AND ${def.dbColumn} = ?');
   });
 
@@ -194,7 +194,7 @@ describe('更新导入：迁移', () => {
   });
 
   it('批次号唯一（幂等键），锁表主键是 batch_id（互斥）', () => {
-    expect(sql).toContain('UNIQUE KEY `uk_eub_batch` (`batch_no`)');
+    expect(sql).toMatch(/UNIQUE\s*\(`batch_no`\)/);
     expect(sql).toContain('PRIMARY KEY (`batch_id`)');
   });
 

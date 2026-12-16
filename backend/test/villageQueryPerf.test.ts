@@ -108,9 +108,9 @@ describe('GET /grids/villages 的查询形状', () => {
       expect(sql).not.toMatch(/\(\s*SELECT\s+COUNT\(/i);
       expect(sql).not.toMatch(/\(\s*SELECT\s+GROUP_CONCAT/i);
     }
-    // 两条都应是平铺 GROUP BY，各扫一遍
+    // 两条都应是平铺 GROUP BY，各扫一遍（网格名先去重子查询、再按外层村名分组）
     expect(sqlOf('AS family_count').sql).toContain('GROUP BY p.village');
-    expect(sqlOf('AS grid_names').sql).toContain('GROUP BY p.village');
+    expect(sqlOf('AS grid_names').sql).toContain('GROUP BY x.village');
   });
 
   it('重点人群只留 1 个 COUNT(DISTINCT)，按「村庄 × 人群」两列分组', async () => {

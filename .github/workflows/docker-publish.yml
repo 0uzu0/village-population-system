@@ -1,101 +1,42 @@
 name: docker-publish
 
 # =============================================================
-# 精简版流水线（两段）：
-#   1) build        —— 前后端安装、单元测试、类型检查与构建（PR / push 均执行）
-#   2) docker       —— 构建并推送镜像到 GHCR（仅 main 分支、版本标签、手动触发）
+# 单镜像发布流水线（v2.9.0+ 单容器架构）：
+#   一个 job：用仓库根目录 Dockerfile 构建「前端静态 + 后端 + SQLite 驱动」的单镜像，
+#   推送到 GHCR：ghcr.io/0uzu0/village-population-system
 #
 # 触发条件：
-#   - push 到 main：发布 latest + sha-<短哈希>
-#   - push v* 标签：额外发布语义化版本标签
-#   - Pull Request：只做校验，不发布镜像
-#   - workflow_dispatch：手动触发
+#   - push 到 main            → 发布 latest + sha-<短哈希>
+#   - push v* 标签（如 v2.9.0）→ 发布 2.9.0 + sha-<短哈希>（latest 仅在默认分支 push 时更新）；
+#                               tag 的 v 前缀不会进镜像标签
+#   - workflow_dispatch       → 手动触发（在默认分支上发布 latest + sha-<短哈希>）
 #
-# 精简说明（相对旧版移除的部分）：
-#   - 移除 linux/arm64 多架构与 QEMU：单架构 amd64，构建时间从十几分钟降到几分钟
-#   - 移除 Trivy 漏洞扫描：第三方 action 版本易失效，且仅为告警性质
-#   - 移除 sbom / provenance 证明：单架构下无需镜像索引附加清单
-#   - 移除 workflow 级 env 与短 SHA 计算步骤（Trivy 移除后不再需要）
-#   - 移除 GitHub Actions 缓存（type=gha）：偶发 not_found 导致构建失败
-#
-# 门禁（前后端一致）：lint → 单元测试 → 构建（含类型检查）
-#   - 后端 lint 里的 no-console 是硬性规则：日志必须走 src/utils/logger.ts
-#   - 前端 test 覆盖 composables 与「Element Plus 按需引入」的完整性校验
+# 说明：
+#   - 构建上下文是仓库根目录（context: .），根 Dockerfile 多阶段构建：
+#     frontend build → backend build → 运行镜像（node:22-alpine，非 root 用户 node，
+#     内置 /app/public 与 /app/scripts）。
+#   - 不再分别构建 backend / frontend 两个镜像，也不再需要 Node 校验 job：
+#     Dockerfile 内部只执行前后端 npm ci 与构建（不跑测试；单测/冒烟由本地或独立 CI job
+#     执行，如 backend 的 npm test / app-smoke.cjs），其中任何一步失败都会让镜像构建失败。
+#   - 不加 paths 过滤器：根上下文包含前后端与脚本，任何改动都可能影响镜像；
+#     且 GitHub 明确 paths 过滤器对标签推送不生效，打 v* 标签发布正式版本必须出镜像。
+#   - 单架构 linux/amd64；用 GitHub Actions 缓存（type=gha）加速，
+#     关闭 provenance 证明（单架构无需镜像索引附加清单，避免部分镜像仓库/代理不兼容）。
 # =============================================================
 on:
   push:
     branches: [main]
     tags: ['v*']
-    # 只有动了前后端（或本工作流）才跑，避免只改安卓端/文档时也白烧几分钟
-    # 前后端镜像构建上下文分别是 backend/ 与 frontend/（Dockerfile 各自在目录内），
-    # 仓库根下的 deploy/** 不参与镜像构建，故不列入。
-    # 注意：GitHub 官方明确「路径过滤器不对标签推送生效」——
-    # 打 v* 标签时仍会无条件跑（发布正式版本就该同时出前后端新镜像），这正是我们要的。
-    paths:
-      - 'backend/**'
-      - 'frontend/**'
-      - '.github/workflows/docker-publish.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'backend/**'
-      - 'frontend/**'
-      - '.github/workflows/docker-publish.yml'
   workflow_dispatch:
 
-# 只申请必要权限：读源码 + 写 GHCR 包
+# 只申请必要权限：读源码 + 写 GHCR 包（使用内置 GITHUB_TOKEN，无需长期 PAT）
 permissions:
   contents: read
   packages: write
 
 jobs:
-  # ---------------------------------------------------------
-  # 1) 校验：安装依赖、跑测试、类型检查与构建
-  # ---------------------------------------------------------
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            backend/package-lock.json
-            frontend/package-lock.json
-
-      # 先装依赖（两个包并行装完再跑各自的门禁，避免同一 job 里重复 npm ci）
-      - name: 后端安装与检查
-        working-directory: backend
-        run: |
-          npm ci
-          npm run lint
-          npm test
-          npm run build
-
-      - name: 前端安装与检查
-        working-directory: frontend
-        run: |
-          npm ci
-          npm run lint
-          npm test
-          # build 内含 vue-tsc 类型检查 + vite 构建
-          npm run build
-
-  # ---------------------------------------------------------
-  # 2) 发布：构建并推送镜像到 GHCR（amd64）
-  # ---------------------------------------------------------
   docker:
-    needs: build
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        name: [backend, frontend]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -114,24 +55,24 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}-${{ matrix.name }}
+          images: ghcr.io/0uzu0/village-population-system
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=sha,prefix=sha-,format=short
-            # {{version}} 会去掉 git 标签的 v 前缀，所以打 v2.2.0 得到的是镜像标签 2.2.0。
-            # 下面再加一条 v{{version}}，让「git 标签名」也能直接当镜像标签用
-            # （deploy 脚本与文档里习惯写 vX.Y.Z，两种写法都拉得到，少一个踩坑点）。
-            type=semver,pattern={{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=semver,pattern=v{{version}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            # main 分支发布 latest
+            type=raw,value=latest,enable={{is_default_branch}}
+            # git 标签 vX.Y.Z → 镜像标签 X.Y.Z（{{version}} 自动去掉 v 前缀）
+            type=semver,pattern={{version}}
+            # 每次构建附短提交哈希，便于追溯（如 sha-a1b2c3d）
+            type=sha,prefix=sha-
 
-      - name: 构建并推送镜像
+      - name: 构建并推送单镜像
         uses: docker/build-push-action@v6
         with:
-          context: ./${{ matrix.name }}
+          context: .
+          file: ./Dockerfile
           push: true
           platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # 说明：此处刻意不使用 GitHub Actions 缓存（cache-from/cache-to: type=gha）。
-          # 该缓存后端偶发 "error writing layer blob: not_found" 导致构建失败，
-          # 收益（省几十秒）小于稳定性风险；如需加速可改用 type=registry 缓存。
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false

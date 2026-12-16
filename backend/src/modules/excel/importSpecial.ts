@@ -219,13 +219,13 @@ router.post(
             await conn.query(
               `INSERT INTO person_disability (person_id, disability_type, disability_level, disability_card, guardian_name, guardian_phone, remark)
              VALUES (?,?,?,?,?,?,?)
-             ON DUPLICATE KEY UPDATE
-               disability_type = COALESCE(VALUES(disability_type), disability_type),
-               disability_level = COALESCE(VALUES(disability_level), disability_level),
-               disability_card  = COALESCE(VALUES(disability_card), disability_card),
-               guardian_name   = COALESCE(VALUES(guardian_name), guardian_name),
-               guardian_phone  = COALESCE(VALUES(guardian_phone), guardian_phone),
-               remark          = COALESCE(VALUES(remark), remark)`,
+             ON CONFLICT(person_id) DO UPDATE SET
+               disability_type = COALESCE(excluded.disability_type, person_disability.disability_type),
+               disability_level = COALESCE(excluded.disability_level, person_disability.disability_level),
+               disability_card  = COALESCE(excluded.disability_card, person_disability.disability_card),
+               guardian_name   = COALESCE(excluded.guardian_name, person_disability.guardian_name),
+               guardian_phone  = COALESCE(excluded.guardian_phone, person_disability.guardian_phone),
+               remark          = COALESCE(excluded.remark, person_disability.remark)`,
               [
                 personId,
                 v.disability.disability_type ?? null,

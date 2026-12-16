@@ -345,10 +345,12 @@ describe('迁移脚本', () => {
     expect(sql).toContain('captured_at');
   });
 
-  it('V015（删除 data_scope）存在且用 MySQL 8 兼容语法', () => {
+  it('V015（删除 data_scope）存在且用 SQLite 兼容语法', () => {
     const sql = fs.readFileSync(path.join(dir, 'V015__drop_role_data_scope.sql'), 'utf8');
+    // 注释在讲解「为什么不写 IF EXISTS」，不能把它们当成 SQL 语法来判
+    const body = sql.replace(/--.*$/gm, '');
     expect(sql).toContain('DROP COLUMN `data_scope`');
-    // DROP COLUMN IF EXISTS 是 MariaDB 的扩展语法，MySQL 8 会直接语法报错
-    expect(sql).not.toMatch(/DROP\s+COLUMN\s+IF\s+EXISTS/i);
+    // SQLite 不支持 DROP COLUMN IF EXISTS 写法
+    expect(body).not.toMatch(/DROP\s+COLUMN\s+IF\s+EXISTS/i);
   });
 });

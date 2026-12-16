@@ -19,7 +19,7 @@ export async function markStaleImportTasks(minutes = 10, force = false): Promise
   lastStaleScanAt = now;
   try {
     const stale = await query<any>(
-      `SELECT id FROM excel_import_task WHERE status = 'RUNNING' AND created_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)`,
+      `SELECT id FROM excel_import_task WHERE status = 'RUNNING' AND created_at < datetime(NOW(), '-' || ? || ' minutes')`,
       [minutes]
     );
     if (!stale.length) return 0;

@@ -1,7 +1,7 @@
 import { createApp } from './app';
 import { env, assertProductionSafety } from './config/env';
 import { runMigrations } from './db/migrate';
-import { pool, queryOne, withTransaction } from './config/db';
+import { closeDb, queryOne, withTransaction } from './config/db';
 import { hashPassword } from './utils/crypto';
 import { markStaleImportTasks } from './services/importTask';
 import { checkSystemTags } from './services/systemTagHealth';
@@ -40,7 +40,7 @@ async function bootstrapAdmin(): Promise<void> {
     const role = await conn.query('SELECT id FROM sys_role WHERE code = ?', ['SYSTEM_ADMIN']);
     const roleRows = (role as any)[0];
     if (roleRows.length) {
-      await conn.query('INSERT IGNORE INTO sys_user_role (user_id, role_id) VALUES (?,?)', [uid, roleRows[0].id]);
+      await conn.query('INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?,?)', [uid, roleRows[0].id]);
     }
   });
   logger.info('bootstrap-admin-created', { username: env.adminInitUsername });
@@ -86,7 +86,7 @@ async function main(): Promise<void> {
   const shutdown = (signal: string) => {
     logger.info('shutdown-start', { signal });
     server.close(async () => {
-      await pool.end();
+      closeDb();
       logger.info('server-closed');
       process.exit(0);
     });

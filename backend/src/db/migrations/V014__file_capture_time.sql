@@ -10,5 +10,4 @@
 --
 -- 索引不新增：V010 已建 idx_file_biz(biz_type, biz_id)，「按人 / 按台账列附件」正是走它。
 
-ALTER TABLE `file_info`
-  ADD COLUMN `captured_at` DATETIME DEFAULT NULL COMMENT '拍摄/取证时间（客户端上报；NULL=未知）' AFTER `biz_id`;
+ALTER TABLE `file_info` ADD COLUMN `captured_at` TEXT DEFAULT NULL;

@@ -13,59 +13,19 @@
 -- 默认值说明：exclusive_priority 默认 100，新增组内标签时不用显式赋值就排在
 -- 已有标签之后，符合「新加的口径优先级低」的直觉；确需插队时再调小。
 --
--- ⚠️ 本文件必须可重跑（2026-10-18 事故教训）
--- 迁移执行器把整个文件包在一个事务里，但 MySQL 的 DDL 会**隐式提交**：
--- 只要 ALTER 成功、后面任意一条语句失败，rollback 救不回已经加上去的列，
--- 而版本号又没写进 schema_migrations，重启后第一条 ALTER 直接报
--- `Duplicate column name`，服务进入无限崩溃循环（线上 v2.2.0 首发即如此）。
--- MySQL 8.0 不支持 ADD COLUMN IF NOT EXISTS，所以这里用 information_schema
--- 判断后动态执行：列已存在就跳过。
+-- ⚠️ 本文件必须可重跑（历史事故教训，原文见仓库 git 历史）
+-- 迁移执行器把整个文件包在一个事务里；SQLite 的 DDL 与 DML 同样在事务内，失败会整体回滚，
+-- 因此这里不再需要 MySQL 时代的 information_schema + PREPARE 动态判断，
+-- 直接 ALTER 即可（新版本只执行一次）。
 --
--- 同时，存量收口改成 V017/V019 用过的**自连接**写法，不再用
--- `UPDATE person_tag ... WHERE EXISTS (SELECT ... FROM person_tag)` 这种
--- 同表相关子查询——MySQL 会报 ER_UPDATE_TABLE_USED(1093)。
--- （推测首发失败就是这条；改成自连接后与已验证过的 V017/V019 同形。）
+-- 同时，存量收口在 SQLite 下写成「相关子查询」：SQLite 没有 MySQL 的多表 UPDATE ... JOIN
+-- 语法，也不存在 MySQL 的 ER_UPDATE_TABLE_USED(1093) 限制。
 
--- 1a. 加列 exclusive_group（列已存在时跳过）
-SET @ddl_group := (
-  SELECT IF(
-    COUNT(*) = 0,
-    'ALTER TABLE `tag_definition` ADD COLUMN `exclusive_group` VARCHAR(32) DEFAULT NULL',
-    'SELECT 1'
-  )
-  FROM information_schema.COLUMNS
-  WHERE TABLE_SCHEMA = DATABASE()
-    AND TABLE_NAME = 'tag_definition'
-    AND COLUMN_NAME = 'exclusive_group'
-);
-PREPARE stmt_group FROM @ddl_group;
-EXECUTE stmt_group;
-DEALLOCATE PREPARE stmt_group;
+-- 1a. 加列 exclusive_group
+ALTER TABLE `tag_definition` ADD COLUMN `exclusive_group` VARCHAR(32) DEFAULT NULL;
 
--- 1b. 加列 exclusive_priority（列已存在时跳过）
-SET @ddl_priority := (
-  SELECT IF(
-    COUNT(*) = 0,
-    'ALTER TABLE `tag_definition` ADD COLUMN `exclusive_priority` INT NOT NULL DEFAULT 100',
-    'SELECT 1'
-  )
-  FROM information_schema.COLUMNS
-  WHERE TABLE_SCHEMA = DATABASE()
-    AND TABLE_NAME = 'tag_definition'
-    AND COLUMN_NAME = 'exclusive_priority'
-);
-PREPARE stmt_priority FROM @ddl_priority;
-EXECUTE stmt_priority;
-DEALLOCATE PREPARE stmt_priority;
-
--- 1c. 补列注释。MODIFY 对已存在的列是幂等的，所以这一步可以无条件执行——
--- 好处是「新建库」和「事故后重跑」两种路径最终得到的表结构（含注释）完全一致。
-ALTER TABLE `tag_definition`
-  MODIFY COLUMN `exclusive_group` VARCHAR(32) DEFAULT NULL
-    COMMENT '互斥组：同一人在同组内只能保留一个标签；NULL 表示不互斥';
-ALTER TABLE `tag_definition`
-  MODIFY COLUMN `exclusive_priority` INT NOT NULL DEFAULT 100
-    COMMENT '组内优先级（越小越优先）：冲突时保留优先级最高的那个';
+-- 1b. 加列 exclusive_priority
+ALTER TABLE `tag_definition` ADD COLUMN `exclusive_priority` INTEGER NOT NULL DEFAULT 100;
 
 -- 2. 户籍优先：户籍是事实属性、流动是暂态，冲突时保留事实。
 -- 这也是 v2.1.0 以来一直沿用的裁决规则，此处只是把它从代码搬到数据。
@@ -93,14 +53,21 @@ JOIN `tag_definition` td_keep
 WHERE pt_lose.status = 'ACTIVE'
   AND td_lose.exclusive_group IS NOT NULL;
 
-UPDATE `person_tag` pt_lose
-JOIN `tag_definition` td_lose ON td_lose.id = pt_lose.tag_id
-JOIN `person_tag` pt_keep
-  ON pt_keep.person_id = pt_lose.person_id AND pt_keep.status = 'ACTIVE'
-JOIN `tag_definition` td_keep
-  ON td_keep.id = pt_keep.tag_id
- AND td_keep.exclusive_group = td_lose.exclusive_group
- AND td_keep.exclusive_priority < td_lose.exclusive_priority
-SET pt_lose.status = 'INACTIVE', pt_lose.expire_date = CURDATE()
-WHERE pt_lose.status = 'ACTIVE'
-  AND td_lose.exclusive_group IS NOT NULL;
+UPDATE `person_tag`
+   SET `status` = 'INACTIVE', `expire_date` = CURDATE()
+ WHERE `status` = 'ACTIVE'
+   AND EXISTS (
+     SELECT 1
+     FROM `tag_definition` td_lose
+     JOIN `tag_definition` td_keep
+       ON td_keep.`exclusive_group` = td_lose.`exclusive_group`
+      AND td_keep.`exclusive_priority` < td_lose.`exclusive_priority`
+     WHERE td_lose.`id` = `person_tag`.`tag_id`
+       AND td_lose.`exclusive_group` IS NOT NULL
+       AND EXISTS (
+         SELECT 1 FROM `person_tag` pt_keep
+         WHERE pt_keep.`person_id` = `person_tag`.`person_id`
+           AND pt_keep.`status` = 'ACTIVE'
+           AND pt_keep.`tag_id` = td_keep.`id`
+       )
+   );

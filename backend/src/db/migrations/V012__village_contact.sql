@@ -7,19 +7,20 @@
 -- 设计取舍：
 -- 1. 单独一张窄表 village_contact，不往 person 上挂（联系人是村庄级、不是人级），
 --    也不改 grid 表（村庄与网格是多对多：一个村可能跨多个网格）。
--- 2. 村庄名即业务主键（uk_vc_village 唯一索引），配合 INSERT ... ON DUPLICATE KEY UPDATE
---    做幂等 upsert；不显式给 id（AUTO_INCREMENT），迁移可重复执行。
+-- 2. 村庄名即业务主键（uk_vc_village 唯一索引），配合 INSERT ... ON CONFLICT DO UPDATE
+--    做幂等 upsert；不显式给 id（自增主键），迁移可重复执行。
 -- 3. 权限复用已有 grid:manage，不新增权限项。
 
 CREATE TABLE IF NOT EXISTS `village_contact` (
-  `id`           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `village_name` VARCHAR(128) NOT NULL                COMMENT '村庄名（取自 person.village）',
-  `manager`      VARCHAR(64)  DEFAULT NULL            COMMENT '负责人',
-  `phone`        VARCHAR(20)  DEFAULT NULL            COMMENT '负责人手机号',
-  `created_by`   BIGINT       DEFAULT NULL            COMMENT '创建人',
-  `updated_by`   BIGINT       DEFAULT NULL            COMMENT '最后修改人',
-  `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-  `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_vc_village` (`village_name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='村庄负责人/联系方式';
+`id` INTEGER PRIMARY KEY AUTOINCREMENT,
+`village_name` TEXT NOT NULL,
+`manager` TEXT DEFAULT NULL,
+`phone` TEXT DEFAULT NULL,
+`created_by` INTEGER DEFAULT NULL,
+`updated_by` INTEGER DEFAULT NULL,
+`created_at` TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+`updated_at` TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+UNIQUE (`village_name`)
+);
+
+CREATE TRIGGER IF NOT EXISTS `trg_village_contact_updated_at` AFTER UPDATE ON `village_contact` FOR EACH ROW WHEN NEW.`updated_at` IS OLD.`updated_at` BEGIN UPDATE `village_contact` SET `updated_at` = datetime('now','localtime') WHERE `id` = NEW.`id`; END;

@@ -178,7 +178,7 @@ router.post('/records', requirePermission('ledger:manage'), async (req: Request,
   }
 
   const id = await withTransaction(async (conn) => {
-    const result = await conn.execute(
+    const [result] = await conn.execute(
       `INSERT INTO ledger_record
         (category, work_type, record_date, location, title, detail,
          labor_cost, invoice_cost, invoice_no, responsible, remark, created_by)

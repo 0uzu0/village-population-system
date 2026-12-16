@@ -123,7 +123,7 @@ export async function syncPersonTags(
     addedIds.push(tagId);
     await conn.query(
       `INSERT INTO person_tag (person_id, tag_id, status, created_by)
-       SELECT ?, ?, 'ACTIVE', ? FROM DUAL
+       SELECT ?, ?, 'ACTIVE', ?
        WHERE NOT EXISTS (SELECT 1 FROM person_tag WHERE person_id = ? AND tag_id = ? AND status = 'ACTIVE')`,
       [personId, tagId, userId, personId, tagId]
     );

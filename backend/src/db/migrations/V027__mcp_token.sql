@@ -28,19 +28,19 @@
 -- CREATE TABLE IF NOT EXISTS，本文件可重跑。
 
 CREATE TABLE IF NOT EXISTS `mcp_token` (
-  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `user_id` INT UNSIGNED NOT NULL COMMENT '归属用户；每次调用按此 id 重新加载权限',
-  `name` VARCHAR(64) NOT NULL COMMENT '备注名，如「Claude Desktop」「运维巡检」',
-  `token_hash` CHAR(64) NOT NULL COMMENT 'sha256 十六进制；明文只在创建时返回一次',
-  `token_prefix` VARCHAR(16) NOT NULL COMMENT '令牌前 12 位，列表展示用于区分是哪一枚',
-  `scope` VARCHAR(8) NOT NULL DEFAULT 'read' COMMENT 'read 只读 / write 继承用户权限并受 MCP_WRITE_LEVEL 约束',
-  `token_version` INT NOT NULL DEFAULT 0 COMMENT '签发时 sys_user.token_version；改密码后自动失效',
-  `expires_at` DATETIME NULL DEFAULT NULL COMMENT 'NULL 表示长期有效',
-  `last_used_at` DATETIME NULL DEFAULT NULL COMMENT '最近使用时间（节流更新，误差约 1 分钟）',
-  `last_used_ip` VARCHAR(64) NULL DEFAULT NULL COMMENT '最近使用来源 IP',
-  `revoked_at` DATETIME NULL DEFAULT NULL COMMENT '吊销时间；不物理删除，保留追溯',
-  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_mcp_token_hash` (`token_hash`),
-  KEY `idx_mcp_token_user` (`user_id`, `revoked_at`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MCP 长期访问令牌';
+`id` INTEGER PRIMARY KEY AUTOINCREMENT,
+`user_id` INTEGER NOT NULL,
+`name` TEXT NOT NULL,
+`token_hash` TEXT NOT NULL,
+`token_prefix` TEXT NOT NULL,
+`scope` TEXT NOT NULL DEFAULT 'read',
+`token_version` INTEGER NOT NULL DEFAULT 0,
+`expires_at` TEXT NULL DEFAULT NULL,
+`last_used_at` TEXT NULL DEFAULT NULL,
+`last_used_ip` TEXT NULL DEFAULT NULL,
+`revoked_at` TEXT NULL DEFAULT NULL,
+`created_at` TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+UNIQUE (`token_hash`)
+);
+
+CREATE INDEX IF NOT EXISTS `idx_mcp_token_user` ON `mcp_token` (`user_id`, `revoked_at`);

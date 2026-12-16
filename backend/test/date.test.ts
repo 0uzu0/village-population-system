@@ -21,15 +21,19 @@ const SRC_DIR = path.resolve(__dirname, '../src');
  */
 
 describe('DATE 列以字符串返回（时区歧义的根源已消除）', () => {
-  it('连接池配置了 dateStrings: ["DATE"]', () => {
+  it('SQLite 下 DATE 列以 TEXT 原样返回，不再需要 dateStrings', () => {
     const src = fs.readFileSync(path.join(SRC_DIR, 'config/db.ts'), 'utf8');
-    expect(src, 'DATE 列必须以字符串返回，否则会因时区解释不同而差一天').toContain("dateStrings: ['DATE']");
+    expect(src, '数据库层改用 better-sqlite3：日期列是 TEXT，不经过 Date 转换').toContain(
+      "from 'better-sqlite3'"
+    );
+    expect(src).not.toContain('dateStrings');
   });
 
-  it('只对 DATE 生效，不影响 DATETIME', () => {
+  it('不再使用 mysql2 连接池配置', () => {
     const src = fs.readFileSync(path.join(SRC_DIR, 'config/db.ts'), 'utf8');
-    // dateStrings: true 会连created_at 等 DATETIME 也变字符串，影响范围过大
-    expect(src).not.toMatch(/dateStrings:\s*true/);
+    // 迁移到 SQLite 后不存在 dateStrings 选项，也不应再引入 mysql2
+    expect(src).not.toContain("from 'mysql2/promise'");
+    expect(src).not.toMatch(/dateStrings:\s*/);
   });
 });
 

@@ -16,11 +16,13 @@
 -- 所有变更均写 tag_change_log 留痕（operator_id 为 NULL 表示系统迁移自动处理）。
 
 -- 1a. 已持有 id=14 生效关联的人员，其 id=16 的重复关联直接停用
-UPDATE person_tag a
-JOIN person_tag b
-  ON b.person_id = a.person_id AND b.tag_id = 14 AND b.status = 'ACTIVE'
-SET a.status = 'INACTIVE', a.expire_date = CURDATE()
-WHERE a.tag_id = 16 AND a.status = 'ACTIVE';
+UPDATE person_tag
+SET status = 'INACTIVE', expire_date = CURDATE()
+WHERE tag_id = 16 AND status = 'ACTIVE'
+  AND EXISTS (
+    SELECT 1 FROM person_tag b
+    WHERE b.person_id = person_tag.person_id AND b.tag_id = 14 AND b.status = 'ACTIVE'
+  );
 
 -- 1b. 剩余 id=16 生效关联留痕后并入 id=14
 INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id, remark)
@@ -45,12 +47,15 @@ JOIN person_tag h ON h.person_id = f.person_id AND h.status = 'ACTIVE'
 JOIN (SELECT id FROM tag_definition WHERE code = 'HUKOU_POP') hd ON hd.id = h.tag_id
 WHERE f.status = 'ACTIVE';
 
-UPDATE person_tag f
-JOIN (SELECT id FROM tag_definition WHERE code = 'FLOATING_POP') fl ON fl.id = f.tag_id
-JOIN person_tag h ON h.person_id = f.person_id AND h.status = 'ACTIVE'
-JOIN (SELECT id FROM tag_definition WHERE code = 'HUKOU_POP') hd ON hd.id = h.tag_id
-SET f.status = 'INACTIVE', f.expire_date = CURDATE()
-WHERE f.status = 'ACTIVE';
+UPDATE person_tag
+SET status = 'INACTIVE', expire_date = CURDATE()
+WHERE status = 'ACTIVE'
+  AND tag_id IN (SELECT id FROM tag_definition WHERE code = 'FLOATING_POP')
+  AND EXISTS (
+    SELECT 1 FROM person_tag h
+    JOIN tag_definition hd ON hd.id = h.tag_id
+    WHERE h.person_id = person_tag.person_id AND h.status = 'ACTIVE' AND hd.code = 'HUKOU_POP'
+  );
 
 -- 3. 口径描述更新：把「互斥」写进标签字典
 UPDATE tag_definition

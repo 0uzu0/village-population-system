@@ -247,8 +247,11 @@ export async function syncPersonFamilyOnEdit(
   await db.query(
     `INSERT INTO family_member (family_id, person_id, relation, is_householder, status)
      VALUES (?,?,?,?,?)
-     ON DUPLICATE KEY UPDATE relation = ?, is_householder = ?, status = ?`,
-    [familyId, personId, rel, isHead, memberStatus, rel, isHead, memberStatus]
+     ON CONFLICT(family_id, person_id) DO UPDATE SET
+       relation = excluded.relation,
+       is_householder = excluded.is_householder,
+       status = excluded.status`,
+    [familyId, personId, rel, isHead, memberStatus]
   );
   // 户主只能是在册成员；已故/迁出的人顶着 head_person_id 只会让列表显示「已故户主」
   if (isHead && memberStatus === 1) {
@@ -313,8 +316,16 @@ export async function findVacatedHeads(
           AND fm.status = 1 AND ${activeSql('p')}
         ORDER BY fm.family_id,
                  (fm.relation = 'HEAD') DESC,
-                 FIELD(COALESCE(fm.relation, 'OTHER'),
-                       'HEAD','SPOUSE','CHILD','PARENT','GRANDCHILD','SIBLING','CHILD_IN_LAW','OTHER'),
+                 CASE COALESCE(fm.relation, 'OTHER')
+                   WHEN 'HEAD' THEN 1
+                   WHEN 'SPOUSE' THEN 2
+                   WHEN 'CHILD' THEN 3
+                   WHEN 'PARENT' THEN 4
+                   WHEN 'GRANDCHILD' THEN 5
+                   WHEN 'SIBLING' THEN 6
+                   WHEN 'CHILD_IN_LAW' THEN 7
+                   ELSE 8
+                 END,
                  p.birth_date`,
       familyIds
     )

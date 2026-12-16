@@ -1,13 +1,16 @@
 import fs from 'fs';
 import path from 'path';
-import { pool, queryOne, execute } from '../config/db';
+import { queryOne, withTransaction } from '../config/db';
 import { logger } from '../utils/logger';
 
 /**
- * 数据库版本化迁移器
+ * 数据库版本化迁移器（SQLite 版，v2.9.0 起替换 MySQL 版）
  * - 读取 src/db/migrations 下 Vxxx__*.sql，按版本号升序执行
  * - 通过 schema_migrations 表记录已应用版本，保证幂等
- * - 生产环境升级前请先备份数据库（见部署文档）
+ * - SQLite 的 DDL 也在事务里（不像 MySQL 那样隐式提交）：单个迁移文件
+ *   要么整份成功，要么整份回滚，且不会留下「半份已应用版本」的记录；
+ *   文件仍按顺序逐个提交，失败时按语句序号 + 前 160 字定位。
+ * - 生产环境升级前请先备份数据库文件（见部署文档）。
  */
 
 const MIGRATIONS_DIR = path.resolve(__dirname, 'migrations');
@@ -40,6 +43,7 @@ export function splitStatements(sql: string): string[] {
   const out: string[] = [];
   let cur = '';
   let inStr = false;
+  let inTrigger = false;
   let i = 0;
   while (i < sql.length) {
     const ch = sql[i];
@@ -54,6 +58,7 @@ export function splitStatements(sql: string): string[] {
       i++;
       continue;
     }
+    if (!inTrigger && /^\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(cur)) inTrigger = true;
     if (ch === "'") {
       inStr = true;
       cur += ch;
@@ -71,6 +76,14 @@ export function splitStatements(sql: string): string[] {
       continue;
     }
     if (ch === ';') {
+      // 触发器体（CREATE TRIGGER ... BEGIN ...; END）内部的分号不是语句边界，
+      // 只有块尾的 END 才结束触发器（SQLite 触发器体可含多条语句）。
+      if (inTrigger && !/\bEND\s*$/i.test(cur)) {
+        cur += ch;
+        i++;
+        continue;
+      }
+      inTrigger = false;
       const s = cur.trim();
       if (s) out.push(s);
       cur = '';
@@ -86,10 +99,14 @@ export function splitStatements(sql: string): string[] {
 }
 
 async function ensureTable(): Promise<void> {
-  await execute(`CREATE TABLE IF NOT EXISTS schema_migrations (
-    version VARCHAR(64) NOT NULL PRIMARY KEY,
-    applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await withTransaction(async (conn) => {
+    await conn.execute(
+      `CREATE TABLE IF NOT EXISTS schema_migrations (
+        version TEXT NOT NULL PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      )`
+    );
+  });
 }
 
 async function appliedVersions(): Promise<Set<string>> {
@@ -123,23 +140,19 @@ export async function runMigrations(): Promise<{ applied: string[]; skipped: str
     if (statements.length === 0) {
       throw new Error(`数据库迁移失败: ${mig.name} 解析出 0 条语句`);
     }
-    const conn = await pool.getConnection();
     let stmtIndex = -1;
     try {
-      await conn.beginTransaction();
-      for (let i = 0; i < statements.length; i++) {
-        stmtIndex = i;
-        await conn.query(statements[i]);
-      }
-      await conn.query('INSERT INTO schema_migrations (version) VALUES (?)', [mig.version]);
-      await conn.commit();
+      await withTransaction(async (conn) => {
+        for (let i = 0; i < statements.length; i++) {
+          stmtIndex = i;
+          await conn.query(statements[i]);
+        }
+        await conn.query('INSERT INTO schema_migrations (version) VALUES (?)', [mig.version]);
+      });
       appliedNow.push(mig.version);
       logger.info('migration-applied', { name: mig.name, statements: statements.length });
     } catch (err) {
-      await conn.rollback();
-      // 定位到具体语句：迁移文件里有 DDL 时，MySQL 会**隐式提交**，rollback 收不回来。
-      // 只报文件名会让人分不清「ALTER 重复执行」还是「后面某条 DML 失败」——
-      // v2.2.0 首发就是在这个坑里耗了半天。这里把语句序号、前 160 字和 errno 一起打出来。
+      // 定位到具体语句：把序号、前 160 字和错误码一起打出来，别只报文件名
       const failed = stmtIndex >= 0 ? statements[stmtIndex] : '';
       logger.error('migration-failed', {
         name: mig.name,
@@ -151,8 +164,6 @@ export async function runMigrations(): Promise<{ applied: string[]; skipped: str
         message: err instanceof Error ? err.message : String(err),
       });
       throw new Error(`数据库迁移失败: ${mig.name}（第 ${stmtIndex + 1}/${statements.length} 条语句）`);
-    } finally {
-      conn.release();
     }
   }
   return { applied: appliedNow, skipped };

@@ -1,0 +1,61 @@
+# 单镜像构建上下文（仓库根目录）排除清单。
+#
+# 关键：以下内容必须保留在上下文里，不要忽略：
+#   - backend/scripts/**           运行时 node /app/scripts/*.mjs 需要
+#   - backend/package-lock.json    运行阶段 npm ci --omit=dev 需要
+#   - frontend/package-lock.json   前端构建 npm ci 需要
+#   - backend/src/db/migrations/** 构建时由 copy-assets.cjs 拷入 dist
+#   - frontend/test/**             frontend tsconfig 的 include 含 test/**，保留最稳
+
+# 版本控制 / 编辑器 / 文档
+.git
+.gitignore
+.github/
+.vscode/
+.idea/
+.workbuddy/
+docs/
+*.md
+
+# 依赖与构建产物（镜像内重新安装/构建）
+**/node_modules/
+**/dist/
+**/.tmp/
+**/.cache/
+**/.vitest-cache/
+**/.nyc_output/
+**/coverage/
+**/*.tsbuildinfo
+
+# 运行期数据、上传附件、备份（绝不进镜像）
+uploads/
+**/uploads/
+deploy/data/
+deploy/backups/
+backups/
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/*.db-*
+**/*.sql.gz
+**/*.dump
+
+# 环境变量文件（含密钥，不进镜像；示例文件也不需要）
+.env
+**/.env
+**/.env.*
+!**/.env.example
+
+# 日志与测试产物
+**/*.log
+test-run*.log
+backend/test/
+
+# 安卓端与部署编排不参与镜像构建
+android/
+deploy/
+docker-compose*.yml
+
+# Docker 元数据
+Dockerfile
+.dockerignore

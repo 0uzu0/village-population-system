@@ -22,16 +22,15 @@
 -- 这类数据主要来自旧版导入（一律 status = 1）与状态变更上线前的档案。
 --
 -- ⚠️ 可重跑：条件收敛到 fm.status = 1，第二次执行影响 0 行。
--- ⚠️ 用 JOIN 而非同表相关子查询（ER_UPDATE_TABLE_USED 1093）。
+-- ⚠️ SQLite 没有多表 UPDATE ... JOIN，这里用相关子查询 / IN 子查询改写，语义等价。
 -- -----------------------------------------------
 
 -- 1. 已迁出/死亡的成员，关联标记离开；离户日期尽量取人员档案上的状态日期
-UPDATE family_member fm
-JOIN person p ON p.id = fm.person_id
-SET fm.status = 0,
-    fm.leave_date = COALESCE(fm.leave_date, p.status_date)
-WHERE fm.status = 1
-  AND p.status IN ('MOVED_OUT', 'DEAD');
+UPDATE family_member
+SET status = 0,
+    leave_date = COALESCE(leave_date, (SELECT p.status_date FROM person p WHERE p.id = family_member.person_id))
+WHERE status = 1
+  AND person_id IN (SELECT id FROM person WHERE status IN ('MOVED_OUT', 'DEAD'));
 
 -- 2. 反向收口：人员已是「在册」、关联却停在 0 的行（例如先迁出又迁回，
 --    但当时状态变更代码只做单向标记）。
@@ -40,10 +39,8 @@ WHERE fm.status = 1
 --    那是有意解除归属，重新翻出来等于把用户删掉的人又塞回去。
 --    两者的区别正好在这里——手工移除会同时清空 person.family_id，
 --    而状态联动不会动 person.family_id。
-UPDATE family_member fm
-JOIN person p ON p.id = fm.person_id
-SET fm.status = 1,
-    fm.leave_date = NULL
-WHERE fm.status = 0
-  AND p.family_id IS NOT NULL
-  AND p.status IN ('NORMAL', 'MOVED_IN');
+UPDATE family_member
+SET status = 1,
+    leave_date = NULL
+WHERE status = 0
+  AND person_id IN (SELECT id FROM person WHERE family_id IS NOT NULL AND status IN ('NORMAL', 'MOVED_IN'));

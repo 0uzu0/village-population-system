@@ -116,7 +116,7 @@ export async function createToken(input: {
 
   const result = await execute(
     `INSERT INTO mcp_token (user_id, name, token_hash, token_prefix, scope, token_version, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ${validDays ? 'DATE_ADD(NOW(), INTERVAL ? DAY)' : 'NULL'})`,
+     VALUES (?, ?, ?, ?, ?, ?, ${validDays ? "datetime(NOW(), '+' || ? || ' days')" : 'NULL'})`,
     validDays
       ? [input.userId, name, hash, prefix, scope, input.tokenVersion, validDays]
       : [input.userId, name, hash, prefix, scope, input.tokenVersion]

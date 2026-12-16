@@ -84,7 +84,7 @@ function issueCondition(issue: string): string {
       //  - birth_date > CURDATE()：录入时把 2024 敲成 2042、或把「民国年」当年份；
       //  - 年龄 > 120：本村实际最高龄在 100 上下，超过 120 基本是年份少写一位（1950→950）。
       // 卡 120 而不是 150，是因为 121~150 岁在真实人口里不存在，宁可多报也不要漏报。
-      return `(p.birth_date IS NOT NULL AND (p.birth_date > CURDATE() OR TIMESTAMPDIFF(YEAR, p.birth_date, CURDATE()) > 120))`;
+      return `(p.birth_date IS NOT NULL AND (p.birth_date > CURDATE() OR TIMESTAMPDIFF('YEAR', p.birth_date, CURDATE()) > 120))`;
     case 'STATUS_TAG_CONFLICT':
       // 只看 object_type='PERSON' 的个人标签：家庭标签挂在 family_tag 上，
       // 家庭标签不该因为某个成员迁出就被判为矛盾（家庭本身还在）。

@@ -20,7 +20,8 @@ describe('批量状态变更撤销', () => {
 
   it('V033 建撤销令牌表：令牌唯一、校验操作者/使用状态/过期时间', () => {
     expect(migration).toContain('CREATE TABLE IF NOT EXISTS `person_batch_undo`');
-    expect(migration).toMatch(/UNIQUE KEY `uk_batch_undo_token`/);
+    expect(migration).toMatch(/UNIQUE\s*\(`token`\)/);
+    expect(migration).toMatch(/`token` TEXT NOT NULL/);
     expect(migration).toContain('`user_id`');
     expect(migration).toContain('`used`');
     expect(migration).toContain('`expires_at`');

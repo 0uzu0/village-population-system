@@ -15,8 +15,8 @@
 --   （见 modules/person.ts、modules/excel/importKeyGroup.ts），删掉会改变业务行为。
 --   is_sensitive 只是标签上的一个说明性标记，删掉不影响任何数据流转。
 --
--- 注意：不要改成「带存在性判断」的 DROP COLUMN 变体——那是 MariaDB 的扩展语法，
--- MySQL 8.0 会直接报语法错误。迁移器按 schema_migrations 表保证本文件只执行一次。
+-- 注意：不要改成「带存在性判断」的 DROP COLUMN 变体——SQLite 不支持
+-- DROP COLUMN IF EXISTS 之类的写法。迁移器按 schema_migrations 表保证本文件只执行一次。
 -- 历史迁移 V001/V002/V008 里的 is_sensitive 列保持原样不改：它们记录的是
 -- 当时的库结构，改动历史迁移对已升级的库没有任何作用，只会让新库与老库的
 -- 迁移路径不一致。

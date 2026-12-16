@@ -1,135 +1,60 @@
 # =============================================================
-# 村级人口管理系统 - 生产部署（Docker Compose）
-# 使用已发布的 GHCR 镜像；版本通过环境变量配置
-# 使用前：cp .env.example .env 并填写真实值
+# 村级人口信息管理系统 —— 单容器编排（v2.9.0+：Node 后端同源托管前端 + SQLite）
+#
+# 用法（在 deploy/ 目录下）：
+#   cp .env.example .env && 编辑 .env
+#   docker compose up -d
+#   ./scripts/healthcheck.sh
+#
+# 说明：
+#   - 只有一个服务 app（容器名 vp-app）：镜像由根目录 Dockerfile 构建，内含
+#     Express 后端 + 前端静态资源（/app/public）+ SQLite 驱动，不再有 nginx / mysql 容器。
+#   - 项目名固定为 village-population：单服务使用 compose 默认网络 village-population_default，
+#     无 depends_on / 自定义 network（旧三容器栈的 MySQL 曾用 village-population_internal，
+#     与本次单容器无关；迁移脚本会自动探测旧栈网络）。
+#   - 所有业务状态都在 bind 挂载里（data / uploads / backups），升级只换镜像、不动数据。
+#   - 容器以非 root 用户 node（uid 1000）运行：DATA_DIR_HOST、UPLOAD_DIR_HOST、BACKUP_DIR_HOST
+#     必须对 uid 1000 可写。以 root 运行 ./scripts/update.sh、restore.sh 等脚本时会尝试自动
+#     chown -R 1000:1000；普通用户请自行 chown（详见 deploy/.env.example 与 README 权限说明）。
+#   - .env 就在本目录，docker compose 会自动读取；不要用 `:?` 强制变量，缺失值由
+#     ./scripts/update.sh 预检并拒绝（JWT_SECRET / ADMIN_INIT_PASSWORD 为空时不要上线）。
 # =============================================================
 name: village-population
 
 services:
-  frontend:
-    image: ${FRONTEND_IMAGE:-ghcr.io/OWNER/REPO-frontend}:${VERSION:-latest}
-    container_name: vp-frontend
+  app:
+    image: ${APP_IMAGE:-ghcr.io/0uzu0/village-population-system}:${VERSION:-latest}
+    container_name: vp-app
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
     ports:
-      - "${HTTP_PORT:-80}:80"
-    depends_on:
-      - backend
-    networks:
-      - web
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/OWNER/REPO-backend}:${VERSION:-latest}
-    container_name: vp-backend
-    restart: unless-stopped
+      - "${HTTP_PORT:-80}:8080"
     environment:
       NODE_ENV: production
+      TZ: Asia/Shanghai
       PORT: "8080"
-      DB_HOST: mysql
-      DB_PORT: "3306"
-      DB_NAME: ${MYSQL_DATABASE:-village_population}
-      DB_USER: ${MYSQL_USER:-village}
-      DB_PASSWORD: ${MYSQL_PASSWORD}
-      JWT_SECRET: ${JWT_SECRET}
+      DB_PATH: /app/data/village.db
+      UPLOAD_DIR: /app/uploads
+      STATIC_DIR: /app/public
+      JWT_SECRET: ${JWT_SECRET:-}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
       ADMIN_INIT_USERNAME: ${ADMIN_INIT_USERNAME:-admin}
-      ADMIN_INIT_PASSWORD: ${ADMIN_INIT_PASSWORD}
+      ADMIN_INIT_PASSWORD: ${ADMIN_INIT_PASSWORD:-}
       ADMIN_INIT_NAME: ${ADMIN_INIT_NAME:-系统管理员}
-      # 默认留空 = 不放开跨域。生产是同源部署（frontend 的 nginx 把 /api 反代到
-      # backend:8080，backend 不对外暴露端口），本来就不需要 CORS。
-      # 只有把前端单独部署在另一个域名下时才需要填，多个来源用英文逗号分隔。
       CORS_ORIGIN: ${CORS_ORIGIN:-}
-      UPLOAD_DIR: /app/uploads
-      # ---- MCP（AI 工具接口，端点 /api/mcp）----
-      # 三档写入开关分开配置：off 只读（默认）/ basic 可建档记账 / full 含批量与高危。
-      # 之所以默认 off——绝大多数使用场景是「查」，让 AI 改数据的收益远小于误操作代价。
-      MCP_WRITE_LEVEL: ${MCP_WRITE_LEVEL:-off}
-      # 敏感字段是否打码。默认 mask：身份证保留前 6 后 4、手机号前 3 后 4、
-      # 银行账号只留后 4。接自建可信模型时才改成 full。
-      MCP_PII_MODE: ${MCP_PII_MODE:-mask}
-      # 删除类操作（danger）的独立开关：即使 MCP_WRITE_LEVEL=full，
-      # 没有这一项也不会注册删除工具。两个开关是有意分开的。
-      MCP_ALLOW_DESTRUCTIVE: ${MCP_ALLOW_DESTRUCTIVE:-false}
     volumes:
-      # 「绑到宿主机目录」而不是 docker named volume —— 附件（现场照片、合同扫描件）
-      # 是这套系统里**唯一不能靠重新部署恢复的东西**：数据库有迁移和备份，
-      # 代码有镜像，而照片丢了就是丢了。
-      # named volume 的文件藏在 /var/lib/docker/volumes/... 里，root 权限、哈希目录名，
-      # 想用文件管理器看一眼或 rsync 到 NAS 都得先想半天路径；
-      # 绑到宿主机目录后，备份就是 cp/tar/rsync 一个普通文件夹，也能直接在网页端看不到时
-      # 手动翻目录确认照片在不在。默认落在 deploy/data/uploads，可用 UPLOAD_DIR_HOST 改。
-      - ${UPLOAD_DIR_HOST:-./data/uploads}:/app/uploads
-    depends_on:
-      mysql:
-        condition: service_healthy
-    networks:
-      - web
-      - internal
+      - ${DATA_DIR_HOST:-./data}:/app/data
+      - ${UPLOAD_DIR_HOST:-./uploads}:/app/uploads
+      - ${BACKUP_DIR_HOST:-./backups}:/app/backups
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
-      interval: 30s
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
       timeout: 5s
-      retries: 3
+      retries: 5
       start_period: 20s
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
-    # 资源限制（按需调整）
-    deploy:
-      resources:
-        limits:
-          memory: 1g
-          cpus: "1.0"
-
-  mysql:
-    image: mysql:8.0
-    container_name: vp-mysql
-    restart: unless-stopped
-    environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-village_population}
-      MYSQL_USER: ${MYSQL_USER:-village}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
-      TZ: Asia/Shanghai
-    command:
-      - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_unicode_ci
-      - --default-time-zone=+08:00
-    volumes:
-      - mysql_data:/var/lib/mysql   # 持久化数据卷，勿删
-    networks:
-      - internal          # 数据库仅内部网络开放，不对外暴露端口
-    healthcheck:
-      # 不带 -p 密码：mysqladmin ping 只需探测服务端口是否响应（收到 Access denied
-      # 也算存活，退出码为 0），既不泄露密码（docker inspect 可见），也不会因
-      # .env 密码改过/特殊字符导致误报 unhealthy 卡死 backend 启动
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      # 首次初始化在 NAS 机械盘/慢速存储上可能超过 30s，放宽避免误判
-      start_period: 60s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    deploy:
-      resources:
-        limits:
-          memory: 1g
-
-volumes:
-  mysql_data:      # 数据库持久化卷
-  # 附件不再用 named volume：已改为绑到宿主机目录（见 backend.volumes 的说明）。
-  # 老部署如果已有 uploads_data 卷，按 README「从 named volume 迁到宿主机目录」一节搬一次。
-
-networks:
-  web:             # 对外网络（仅 frontend 暴露端口）
-  internal:        # 内部网络（mysql 与 backend 互通，不对外）

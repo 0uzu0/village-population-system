@@ -29,13 +29,16 @@ JOIN person_tag h ON h.person_id = f.person_id AND h.status = 'ACTIVE'
 JOIN (SELECT id FROM tag_definition WHERE code = 'HUKOU_POP') hd ON hd.id = h.tag_id
 WHERE f.status = 'ACTIVE';
 
--- 1b. 停用流动标签（多表 UPDATE + 派生表按 code 定位，不硬编码主键）
-UPDATE person_tag f
-JOIN (SELECT id FROM tag_definition WHERE code = 'FLOATING_POP') fl ON fl.id = f.tag_id
-JOIN person_tag h ON h.person_id = f.person_id AND h.status = 'ACTIVE'
-JOIN (SELECT id FROM tag_definition WHERE code = 'HUKOU_POP') hd ON hd.id = h.tag_id
-SET f.status = 'INACTIVE', f.expire_date = CURDATE()
-WHERE f.status = 'ACTIVE';
+-- 1b. 停用流动标签（按 code 定位，不硬编码 tag_definition 主键）
+UPDATE person_tag
+SET status = 'INACTIVE', expire_date = CURDATE()
+WHERE status = 'ACTIVE'
+  AND tag_id IN (SELECT id FROM tag_definition WHERE code = 'FLOATING_POP')
+  AND EXISTS (
+    SELECT 1 FROM person_tag h
+    JOIN tag_definition hd ON hd.id = h.tag_id
+    WHERE h.person_id = person_tag.person_id AND h.status = 'ACTIVE' AND hd.code = 'HUKOU_POP'
+  );
 
 -- 2. 口径描述回填（V017 已写过一次，这里再确认一次，防中途手工改乱）
 UPDATE tag_definition

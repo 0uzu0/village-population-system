@@ -221,13 +221,18 @@ router.get('/villages', requirePermission('grid:view'), async (req: Request, res
     // 3) 每个村庄关联网格名。口径同样沿用原实现：不限人员状态
     //    （原相关子查询只按 village 取 DISTINCT grid_id，未做在册过滤）。
     query<any>(
-      `SELECT p.village AS name,
-              GROUP_CONCAT(DISTINCT g.name ORDER BY g.id SEPARATOR '、') AS grid_names
-         FROM person p
-         JOIN grid g ON g.id = p.grid_id
-        WHERE ${villageWhere}
-          AND p.grid_id IS NOT NULL
-        GROUP BY p.village`,
+      // SQLite 不支持 GROUP_CONCAT(DISTINCT x ORDER BY y SEPARATOR z) 的组合写法：
+      // 先用 DISTINCT 子查询去重（保留 grid.id 供排序），再在外层按 id 排序拼串。
+      `SELECT x.village AS name,
+              GROUP_CONCAT(x.gname, '、' ORDER BY x.gid) AS grid_names
+         FROM (
+           SELECT DISTINCT p.village AS village, g.id AS gid, g.name AS gname
+             FROM person p
+             JOIN grid g ON g.id = p.grid_id
+            WHERE ${villageWhere}
+              AND p.grid_id IS NOT NULL
+         ) x
+        GROUP BY x.village`,
       villageParams
     ),
     // 4) 重点人群人数（一次扫描，按「村庄 × 人群」聚合）
@@ -299,7 +304,7 @@ router.put('/villages/contact', requirePermission('grid:manage'), async (req: Re
     await execute(
       `INSERT INTO village_contact (village_name, manager, phone, created_by, updated_by)
        VALUES (?,?,?,?,?)
-       ON DUPLICATE KEY UPDATE manager = VALUES(manager), phone = VALUES(phone), updated_by = VALUES(updated_by)`,
+       ON CONFLICT(village_name) DO UPDATE SET manager = excluded.manager, phone = excluded.phone, updated_by = excluded.updated_by`,
       [village, manager || null, phone || null, req.user!.id, req.user!.id]
     );
   }

@@ -74,7 +74,7 @@ const DIFFS: DiffQuery[] = [
             JOIN family f ON f.id = fm.family_id
            WHERE p.family_id = fm.family_id
              AND ${activeSql('p')}
-             AND NOT (p.relation <=> fm.relation)`,
+             AND NOT (p.relation IS fm.relation)`,
     orderBy: 'p.id',
   },
   {

@@ -266,7 +266,7 @@ export async function restorePopulationTag(
     await db.query(`UPDATE person_tag SET status = 'ACTIVE', expire_date = NULL WHERE id = ?`, [Number(link.id)]);
   } else {
     await db.query(
-      `INSERT IGNORE INTO person_tag (person_id, tag_id, status, basis, created_by)
+      `INSERT OR IGNORE INTO person_tag (person_id, tag_id, status, basis, created_by)
        VALUES (?, ?, 'ACTIVE', ?, ?)`,
       [personId, tagId, `${STATUS_SYNC_PREFIX}恢复在册`, userId]
     );

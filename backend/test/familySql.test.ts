@@ -92,11 +92,11 @@ describe('写入侧：所有会改变家庭归属的入口都同步了 family_me
   it('导入与待核查确认按人员状态写入关联（不能一律挂在户）', () => {
     const imp = read('modules/excel/importPerson.ts');
     expect(imp).toContain('isActiveStatus(p.status');
-    expect(imp).toMatch(/INSERT IGNORE INTO family_member \([^)]*status\)/);
+    expect(imp).toMatch(/INSERT OR IGNORE INTO family_member \([^)]*status\)/);
 
     const pending = read('modules/pending.ts');
     expect(pending).toContain('isActiveStatus(personStatus) ? 1 : 0');
-    expect(pending).toMatch(/INSERT IGNORE INTO family_member \([^)]*status\)/);
+    expect(pending).toMatch(/INSERT OR IGNORE INTO family_member \([^)]*status\)/);
   });
 
   it('家庭模块拒绝把已故/迁出人员当作在户成员或户主', () => {

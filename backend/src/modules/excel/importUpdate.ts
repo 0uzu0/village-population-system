@@ -39,8 +39,8 @@ import {
  *      要么是身份证号打错了，要么是同名不同人，此时改地址只会改到别人身上。
  *   3. **乐观锁**。预检时记下每行的 row_version，执行时 `WHERE row_version = ?`：
  *      预检之后有人手工改过这条，这一行就跳过（lock_skipped），不覆盖别人的修改。
- *   4. **撤销按格 CAS**。撤销时 `WHERE 列 <=> after`，只有这一格仍是本批次写进去
- *      的值才还原；期间被改过的格子跳过。用 `<=>` 而不是 `=`，否则「本批次把空值
+ *   4. **撤销按格 CAS**。撤销时 `WHERE 列 IS after`，只有这一格仍是本批次写进去
+ *      的值才还原；期间被改过的格子跳过。用 SQLite 的 NULL 安全比较 `IS` 而不是 `=`，否则「本批次把空值
  *      写成空值」会被误判成没改过。
  *   5. **家庭编号/与户主关系/人员状态只报差异不写库**：前两个要动 family_member
  *      关系表（走家庭模块），人员状态有「批量改状态」入口（带撤销），从 Excel
@@ -647,7 +647,7 @@ router.post('/import-update/:id/undo', requirePermission('excel:import'), async 
           if (!def || !before[field] || !after[field]) continue;
           const [r] = await conn.execute(
             `UPDATE person SET ${def.dbColumn} = ?, row_version = row_version + 1, updated_by = ?, updated_at = NOW()
-              WHERE id = ? AND ${def.dbColumn} <=> ?`,
+              WHERE id = ? AND ${def.dbColumn} IS ?`,
             [before[field].raw, userId, bk.person_id, after[field].raw]
           );
           // 这一格在撤销前又被改过：跳过不动，不覆盖别人的修改

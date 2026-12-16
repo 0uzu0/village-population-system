@@ -26,7 +26,7 @@ INSERT INTO `sys_dict` (`dict_type`, `dict_label`, `dict_value`, `sort`) VALUES
   ('relation', '儿媳女婿', 'CHILD_IN_LAW', 4),
   ('relation', '孙辈', 'GRANDCHILD', 5),
   ('relation', '兄弟姐妹', 'SIBLING', 7)
-ON DUPLICATE KEY UPDATE `dict_label` = VALUES(`dict_label`), `sort` = VALUES(`sort`), `enabled` = 1;
+ON CONFLICT(dict_type, dict_value) DO UPDATE SET `dict_label` = excluded.`dict_label`, `sort` = excluded.`sort`, `enabled` = 1;
 
 -- 「其他」永远排最后；已有项的 sort 一并校正，避免新插入的码夹在中间
 UPDATE `sys_dict`

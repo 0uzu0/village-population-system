@@ -30,23 +30,46 @@
 
 -- ---------- 1. 关系值不一致：以家庭成员表回写人员档案 ----------
 -- 覆盖“person 有值但不同”与“person 为 NULL 而关联表有值”两种，
--- 用 <=> 做 NULL 安全比较，普通 <> 会把 NULL 那半漏掉。
+-- 用 NULL 安全比较（IS / NOT EXISTS）而不是普通 <>，否则 NULL 那半会被漏掉。
 -- 只处理在册人员：非在册人员的关系值不属于「错位」，改它等于给历史添噪声。
-UPDATE `person` p
-  JOIN `family_member` fm ON fm.`person_id` = p.`id` AND fm.`status` = 1
-  JOIN `family` f ON f.`id` = fm.`family_id`
-   SET p.`relation` = fm.`relation`
- WHERE p.`family_id` = fm.`family_id`
-   AND p.`status` IN ('NORMAL','MOVED_IN')
-   AND NOT (p.`relation` <=> fm.`relation`);
+-- SQLite 没有多表 UPDATE ... JOIN，这里写成相关子查询（person_id + family_id 在
+-- family_member 上受 uk_fm 约束至多一行，取值确定）。
+UPDATE `person`
+   SET `relation` = (
+     SELECT fm.`relation`
+       FROM `family_member` fm
+      WHERE fm.`person_id` = `person`.`id`
+        AND fm.`status` = 1
+        AND fm.`family_id` = `person`.`family_id`
+   )
+ WHERE `family_id` IS NOT NULL
+   AND `status` IN ('NORMAL','MOVED_IN')
+   AND EXISTS (
+     SELECT 1
+       FROM `family_member` fm
+       JOIN `family` f ON f.`id` = fm.`family_id`
+      WHERE fm.`person_id` = `person`.`id`
+        AND fm.`status` = 1
+        AND fm.`family_id` = `person`.`family_id`
+   )
+   AND NOT EXISTS (
+     SELECT 1
+       FROM `family_member` fm
+      WHERE fm.`person_id` = `person`.`id`
+        AND fm.`status` = 1
+        AND fm.`family_id` = `person`.`family_id`
+        AND fm.`relation` IS `person`.`relation`
+   );
 
 -- ---------- 2. 在户却没有家庭归属：补 family_id 与 relation ----------
 -- 只处理“恰好只在一个家庭在户”的人。一人在多户属于歧义（对账接口的
 -- multi_family 会列出来），自动挑一户等于替人做主，这里不做。
 -- 只补在册人员：已死亡/迁出的人即使有在户残留行，补归属也只是给历史添噪声，
 -- 且那本身属于 status_drift（人员状态与关联不一致），该由人确认。
-UPDATE `person` p
-  JOIN (
+UPDATE `person`
+   SET `family_id` = x.`family_id`,
+       `relation`  = x.`relation`
+  FROM (
     SELECT fm.`person_id` AS person_id,
            MIN(fm.`family_id`) AS family_id,
            MIN(fm.`relation`) AS relation,
@@ -55,8 +78,8 @@ UPDATE `person` p
       JOIN `family` f ON f.`id` = fm.`family_id` AND f.`status` = 1
      WHERE fm.`status` = 1
      GROUP BY fm.`person_id`
-  ) x ON x.`person_id` = p.`id` AND x.n = 1
-   SET p.`family_id` = x.`family_id`,
-       p.`relation`  = x.`relation`
- WHERE p.`family_id` IS NULL
-   AND p.`status` IN ('NORMAL','MOVED_IN');
+  ) AS x
+ WHERE x.`person_id` = `person`.`id`
+   AND x.n = 1
+   AND `person`.`family_id` IS NULL
+   AND `person`.`status` IN ('NORMAL','MOVED_IN');

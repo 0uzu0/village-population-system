@@ -36,15 +36,28 @@ export const DEV_DEFAULTS = {
   adminPassword: 'Admin@123456',
 } as const;
 
+/**
+ * 解析路径型配置：空值用默认，相对路径按 cwd 解析成绝对路径。
+ * ':memory:' 是 SQLite 的内存库（仅测试/临时演练用），原样保留。
+ */
+function resolvePath(name: string, fallback: string): string {
+  const raw = (process.env[name] ?? '').trim() || fallback;
+  if (raw === ':memory:') return raw;
+  return path.resolve(process.cwd(), raw);
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: parseInt(req('PORT', '8080'), 10),
 
-  dbHost: req('DB_HOST', '127.0.0.1'),
-  dbPort: parseInt(req('DB_PORT', '3306'), 10),
-  dbName: req('DB_NAME', 'village_population'),
-  dbUser: req('DB_USER', 'village'),
-  dbPassword: req('DB_PASSWORD', ''),
+  // SQLite 单文件库（v2.9.0 起替换 MySQL）。容器内固定为 /app/data/village.db（挂卷）；
+  // 本地开发默认 backend/data/village.db。备份/迁移/回滚只需处理这一个文件
+  // （以及 uploads 目录），不再需要 mysqldump 与数据库账号。
+  dbPath: resolvePath('DB_PATH', './data/village.db'),
+
+  // 前端构建产物目录（v2.9.0 起由后端直接托管，不再有单独的 nginx 容器）。
+  // 容器内 STATIC_DIR=/app/public；本地开发默认 frontend/dist，由 vite 构建产出。
+  staticDir: resolvePath('STATIC_DIR', '../frontend/dist'),
 
   jwtSecret: req('JWT_SECRET', DEV_DEFAULTS.jwtSecret),
   // 登录有效期 7 天（2026-10 起）：网格员出勤按天记，每天都要登录一次
@@ -57,8 +70,9 @@ export const env = {
   adminInitName: req('ADMIN_INIT_NAME', '系统管理员'),
 
   // 允许跨域的来源（逗号分隔）。默认为空 = 不放开跨域：
-  // 生产是同源部署（nginx 把 /api 反代到后端），浏览器不会发起跨域请求；
-  // 开发走 vite 的 proxy，同样是同源。只有前后端分域名部署时才需要填。
+  // 生产是同源部署（v2.9.0 起由本进程直接托管前端静态资源，页面与 /api 同端口），
+  // 浏览器不会发起跨域请求；开发走 vite 的 proxy，同样是同源。
+  // 只有前端单独部署到别的域名/端口时才需要填。
   corsOrigin: req('CORS_ORIGIN', ''),
   uploadDir: req('UPLOAD_DIR', './uploads'),
 };

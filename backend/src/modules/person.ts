@@ -891,7 +891,7 @@ router.post('/batch-status', requirePermission('person:status'), async (req: Req
     undoToken = randomBytes(24).toString('hex');
     await execute(
       `INSERT INTO person_batch_undo (token, user_id, action, payload, expires_at)
-       VALUES (?, ?, 'BATCH_STATUS', ?, DATE_ADD(NOW(), INTERVAL ? SECOND))`,
+       VALUES (?, ?, 'BATCH_STATUS', ?, datetime(NOW(), '+' || ? || ' seconds'))`,
       [undoToken, req.user!.id, JSON.stringify({ items: undoItems, newStatus: status }), UNDO_TTL_SECONDS]
     );
   }
@@ -940,7 +940,7 @@ router.post('/batch-status/undo', requirePermission('person:status'), async (req
   const schema = z.object({ token: z.string().min(1).max(64) });
   const { token } = schema.parse(req.body);
 
-  const [rows] = (await query(
+  const rows = (await query(
     `SELECT user_id, action, payload, used, expires_at FROM person_batch_undo WHERE token = ?`,
     [token]
   )) as any[];
@@ -1152,7 +1152,7 @@ router.post('/batch-tags', requirePermission('tag:manage'), async (req: Request,
         if (action === 'ADD') {
           await conn.query(
             `INSERT INTO person_tag (person_id, tag_id, status, basis, created_by)
-             SELECT ?, ?, 'ACTIVE', ?, ? FROM DUAL
+             SELECT ?, ?, 'ACTIVE', ?, ?
              WHERE NOT EXISTS (SELECT 1 FROM person_tag WHERE person_id = ? AND tag_id = ? AND status = 'ACTIVE')`,
             [pid, tagId, basis || null, req.user!.id, pid, tagId]
           );

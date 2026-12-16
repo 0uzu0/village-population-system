@@ -40,7 +40,7 @@ describe('残疾等级区间筛选', () => {
    */
   it('区间条件转成数字 BETWEEN，而非字符串比较', () => {
     const f = buildDisabilityLevelFilter('LEVEL_1', 'LEVEL_2');
-    expect(f.where).toContain('CAST(SUBSTRING(pd.disability_level, 7) AS UNSIGNED) BETWEEN ? AND ?');
+    expect(f.where).toContain('CAST(SUBSTRING(pd.disability_level, 7) AS INTEGER) BETWEEN ? AND ?');
     expect(f.params).toEqual([1, 2]);
   });
 

@@ -99,19 +99,21 @@ describe('接口判定 与 迁移修复 必须同一口径', () => {
   it('关系不一致：迁移与接口用同一个 NULL 安全比较', () => {
     const spec = __diffSpecs.find((d) => d.key === 'relation_diff')!;
     const byService = norm(spec.sql);
-    // <=> 必须两边都在：换成普通 <> 会把“人员表为 NULL”的那半漏在修复之外
-    expect(byService).toContain('NOT (p.relation <=> fm.relation)');
-    expect(migration).toContain('NOT (p.relation <=> fm.relation)');
+    // 两边都必须是 NULL 安全比较：接口与迁移（SQLite）都用 IS / NOT EXISTS。
+    // 换成普通 <> 会把“人员表为 NULL”的那半漏在修复之外。
+    expect(byService).toContain('NOT (p.relation IS fm.relation)');
+    expect(migration).toContain('NOT EXISTS');
+    expect(migration).toContain('fm.relation IS person.relation');
     // 且都要求“两表指向同一户”，否则会把 family_conflict 的人也一起改了
     expect(byService).toContain('p.family_id = fm.family_id');
-    expect(migration).toContain('p.family_id = fm.family_id');
+    expect(migration).toContain('fm.family_id = person.family_id');
   });
 
   it('补归属：迁移只处理“只在一户在户”的人，是接口报告集合的子集', () => {
     const spec = __diffSpecs.find((d) => d.key === 'member_without_family')!;
     const byService = norm(spec.sql);
     expect(byService).toContain('p.family_id IS NULL');
-    expect(migration).toContain('p.family_id IS NULL');
+    expect(migration).toContain('person.family_id IS NULL');
     // 一人在多户时迁移必须跳过，否则等于替人挑一户
     expect(migration).toContain('x.n = 1');
     // 计数列必须真的按人分组，否则 x.n 恒为该户成员的条数
@@ -123,13 +125,17 @@ describe('接口判定 与 迁移修复 必须同一口径', () => {
     // 从行首 UPDATE 切到第一个分号：注释里提到 UPDATE 不算语句
     const updates = raw.match(/^UPDATE\b[\s\S]*?;/gm) || [];
     expect(updates).toHaveLength(2);
-    for (const u of updates) expect(norm(u)).toContain("p.status IN ('NORMAL','MOVED_IN')");
+    for (const u of updates) {
+      const s = norm(u);
+      expect(s).toContain("status IN ('NORMAL','MOVED_IN')");
+    }
   });
 
   it('迁移是纯 DML 且两条 UPDATE 都带条件（可重跑）', () => {
     const raw = read('src/db/migrations/V029__family_reconcile.sql');
     expect(raw).not.toMatch(/\b(ALTER|CREATE|DROP)\s+(TABLE|INDEX|VIEW)\b/i);
-    const updates = raw.match(/UPDATE[\s\S]*?;/g) || [];
+    // 只认行首 UPDATE，避免把注释里提到的 UPDATE 算进去
+    const updates = raw.match(/^UPDATE\b[\s\S]*?;/gm) || [];
     expect(updates).toHaveLength(2);
     for (const u of updates) expect(u).toMatch(/\bWHERE\b/);
   });

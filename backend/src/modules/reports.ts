@@ -166,8 +166,8 @@ async function computeMetrics(month: string): Promise<Record<string, number>> {
   // 年龄类：与 tagQuery.buildAgeFilter 同一口径（minAge 用 <=，maxAge 用 > maxAge+1 年）
   const ageRow = await queryOne<any>(
     `SELECT
-       SUM(CASE WHEN p.birth_date <= DATE_SUB(CURDATE(), INTERVAL ? YEAR) THEN 1 ELSE 0 END) AS elderly,
-       SUM(CASE WHEN p.birth_date > DATE_SUB(CURDATE(), INTERVAL ? YEAR) THEN 1 ELSE 0 END) AS minor
+       SUM(CASE WHEN p.birth_date <= date(CURDATE(), '-' || ? || ' years') THEN 1 ELSE 0 END) AS elderly,
+       SUM(CASE WHEN p.birth_date > date(CURDATE(), '-' || ? || ' years') THEN 1 ELSE 0 END) AS minor
        FROM person p WHERE ${activeSql('p')}`,
     [String(ELDERLY_MIN_AGE), String(MINOR_MAX_AGE + 1)]
   );
@@ -185,8 +185,8 @@ async function computeMetrics(month: string): Promise<Record<string, number>> {
   const keyRow = await queryOne<any>(
     `SELECT COUNT(*) AS c FROM person p
       WHERE ${activeSql('p')} AND (
-        ${tagExists}p.birth_date <= DATE_SUB(CURDATE(), INTERVAL ? YEAR)
-        OR p.birth_date > DATE_SUB(CURDATE(), INTERVAL ? YEAR)
+        ${tagExists}p.birth_date <= date(CURDATE(), '-' || ? || ' years')
+        OR p.birth_date > date(CURDATE(), '-' || ? || ' years')
       )`,
     [...allCodes, String(ELDERLY_MIN_AGE), String(MINOR_MAX_AGE + 1)]
   );
@@ -215,15 +215,15 @@ async function loadSnapshot(month: string): Promise<{ metrics: Record<string, nu
 
 /**
  * 把某月指标写入快照表。
- * ON DUPLICATE KEY UPDATE 保证重复生成不会写重复行（唯一键 uk_rms(month, metric)），
+ * ON CONFLICT(month, metric) DO UPDATE 保证重复生成不会写重复行（唯一键 uk_rms(month, metric)），
  * 所以「手动补快照」和「自动快照」可以放心地对同一个月互相覆盖——后写的赢。
  */
 async function saveSnapshot(month: string, metrics: Record<string, number>): Promise<void> {
   const params: any[] = [];
   for (const m of METRICS) params.push(month, m.key, metrics[m.key] ?? 0);
-  // 更新子句单独放一个字符串常量：它里面的 VALUES(value) 若与上面的 INSERT 模板写在同一段
+  // 更新子句单独放一个字符串常量：它里面的 excluded.value 若与上面的 INSERT 模板写在同一段
   // 字符串里，test/sql-shape.test.ts 会把它当成行模板去比对列数（3 列 vs 1 值）而误报。
-  const onDup = 'ON DUPLICATE KEY UPDATE value = VALUES(value)';
+  const onDup = 'ON CONFLICT(month, metric) DO UPDATE SET value = excluded.value';
   await execute(
     `INSERT INTO report_monthly_snapshot (month, metric, value)
      VALUES ${METRICS.map(() => '(?, ?, ?)').join(', ')}

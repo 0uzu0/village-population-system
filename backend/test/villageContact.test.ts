@@ -26,7 +26,7 @@ describe('V012 村庄联系人迁移', () => {
     expect(migSrc).toContain('`village_name`');
     expect(migSrc).toContain('`manager`');
     expect(migSrc).toContain('`phone`');
-    expect(migSrc).toContain('UNIQUE KEY `uk_vc_village` (`village_name`)');
+    expect(migSrc).toMatch(/UNIQUE\s*\(`village_name`\)/);
   });
 
   it('不显式插入 id（AUTO_INCREMENT，可重复执行）', () => {
@@ -68,9 +68,9 @@ describe('保存接口 PUT /grids/villages/contact', () => {
     expect(gridSrc.slice(contactIdx, contactIdx + 200)).toContain("requirePermission('grid:manage')");
   });
 
-  it('按村名 upsert（唯一索引 + ON DUPLICATE KEY UPDATE），不被列清单/值错位坑到', () => {
+  it('按村名 upsert（唯一索引 + ON CONFLICT 更新），不被列清单/值错位坑到', () => {
     expect(gridSrc).toContain('INSERT INTO village_contact (village_name, manager, phone, created_by, updated_by)');
-    expect(gridSrc).toContain('ON DUPLICATE KEY UPDATE manager = VALUES(manager)');
+    expect(gridSrc).toContain('ON CONFLICT(village_name) DO UPDATE SET manager = excluded.manager');
   });
 
   it('两字段皆空时删除该行（回到未维护状态，不留空记录）', () => {

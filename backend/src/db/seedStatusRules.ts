@@ -11,7 +11,7 @@ import { HUKOU_POP_CODE } from '../config/tagCodes';
  *
  * 幂等设计（每次启动都能跑）：
  * - 先 COUNT：表里已有任何规则就整体跳过，不覆盖运维的手工配置；
- * - 插入用 INSERT IGNORE，配合 uk_slr(to_status, tag_id, action) 兜住并发；
+ * - 插入用 INSERT OR IGNORE，配合 uk_slr(to_status, tag_id, action) 兜住并发；
  * - 标签按 code 查（不写死自增 ID，换环境/重灌数据都对）；
  * - 表/标签缺失、库不可用一律 warn 后返回，不挡服务启动。
  *
@@ -43,7 +43,7 @@ export async function seedStatusLinkRules(): Promise<void> {
     let inserted = 0;
     for (const rule of defaults) {
       const result = await execute(
-        `INSERT IGNORE INTO status_link_rule (from_status, to_status, tag_id, action, remark, enabled)
+        `INSERT OR IGNORE INTO status_link_rule (from_status, to_status, tag_id, action, remark, enabled)
          VALUES (?,?,?,?,?,1)`,
         [rule.from, rule.to, hukouTagId, rule.action, rule.remark]
       );

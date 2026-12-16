@@ -11,6 +11,4 @@
 -- 版本对不上就说明期间有人改过，返回 409 让调用方刷新后重试。
 --
 -- 默认 0；老客户端不带版本号时跳过校验（向后兼容），新客户端一律带。
-ALTER TABLE `person`
-  ADD COLUMN `row_version` INT NOT NULL DEFAULT 0
-    COMMENT '乐观锁版本号：每次编辑 +1，编辑请求需带上读取时的值';
+ALTER TABLE `person` ADD COLUMN `row_version` INTEGER NOT NULL DEFAULT 0;

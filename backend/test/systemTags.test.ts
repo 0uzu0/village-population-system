@@ -112,6 +112,11 @@ describe('V023 合并迁移与代码里的系统编码清单保持一致', () =>
     const file = path.join(__dirname, '../src/db/migrations/V023__merge_duplicate_system_tags.sql');
     const sql = fs.readFileSync(file, 'utf-8');
     expect(sql).not.toMatch(/\bADD\s+COLUMN\b/i);
-    expect(sql).not.toMatch(/\bDROP\s+(COLUMN|TABLE)\b/i);
+    expect(sql).not.toMatch(/\bDROP\s+COLUMN\b/i);
+    // 可重跑依赖的是「临时表先 DROP IF EXISTS 再 CREATE TEMP」+ 条件收敛，
+    // 不得 DROP 任何正式表
+    const dropped = [...sql.matchAll(/DROP\s+TABLE\s+IF\s+EXISTS\s+`?(\w+)`?/gi)].map((m) => m[1]);
+    expect(dropped.length).toBeGreaterThan(0);
+    for (const t of dropped) expect(t).toMatch(/^tmp_/);
   });
 });

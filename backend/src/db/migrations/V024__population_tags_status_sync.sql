@@ -23,32 +23,18 @@
 --      迁出/死亡的人不能又变回「正常」（否则他会重新出现在所有人口统计里）；
 --   2) 存量收口：停用非在册人员的人口标签并留痕。
 --
--- ⚠️ 必须可重跑：DDL 用 information_schema 判断后动态执行（MySQL 8.0 不支持
---    ADD COLUMN IF NOT EXISTS），DML 的条件都收敛到「当前仍生效」的行。
--- ⚠️ 不用同表相关子查询（ER_UPDATE_TABLE_USED 1093）：停用改成 JOIN 写法，
---    与已验证过的 V017 / V019 / V021 同形。
+-- ⚠️ 必须可重跑：DML 的条件都收敛到「当前仍生效」的行。
+-- ⚠️ 停用条件写成「IN 子查询」（SQLite 没有多表 UPDATE ... JOIN 语法，也不存在 MySQL 的
+--    同表子查询 1093 限制），与 V017 / V019 / V021 的最终代价等价。
 -- -----------------------------------------------
 
--- 1. import_pending.person_status（列已存在时跳过）
-SET @ddl_pending_status := (
-  SELECT IF(
-    COUNT(*) = 0,
-    'ALTER TABLE `import_pending` ADD COLUMN `person_status` VARCHAR(16) NOT NULL DEFAULT ''NORMAL''',
-    'SELECT 1'
-  )
-  FROM information_schema.COLUMNS
-  WHERE TABLE_SCHEMA = DATABASE()
-    AND TABLE_NAME = 'import_pending'
-    AND COLUMN_NAME = 'person_status'
-);
-PREPARE stmt_pending_status FROM @ddl_pending_status;
-EXECUTE stmt_pending_status;
-DEALLOCATE PREPARE stmt_pending_status;
+-- 1. import_pending.person_status（SQLite DDL 事务化，无需动态判断）
+ALTER TABLE `import_pending` ADD COLUMN `person_status` VARCHAR(16) NOT NULL DEFAULT 'NORMAL';
 
 -- 2a. 先留痕（失败也能看出本来要动哪些行）
 INSERT INTO tag_change_log (object_type, object_id, tag_id, action, operator_id, remark)
 SELECT 'PERSON', pt.person_id, pt.tag_id, 'REMOVE', NULL,
-       CONCAT('状态联动：存量收口（V024）停用「', td.name, '」')
+       '状态联动：存量收口（V024）停用「' || td.name || '」'
 FROM person_tag pt
 JOIN tag_definition td ON td.id = pt.tag_id
 JOIN person p ON p.id = pt.person_id
@@ -57,13 +43,11 @@ WHERE pt.status = 'ACTIVE'
   AND p.status IN ('MOVED_OUT', 'DEAD');
 
 -- 2b. 停用非在册人员的户籍 / 流动人口标签
-UPDATE person_tag pt
-JOIN tag_definition td ON td.id = pt.tag_id
-JOIN person p ON p.id = pt.person_id
-SET pt.status = 'INACTIVE', pt.expire_date = CURDATE()
-WHERE pt.status = 'ACTIVE'
-  AND td.code IN ('HUKOU_POP', 'FLOATING_POP')
-  AND p.status IN ('MOVED_OUT', 'DEAD');
+UPDATE person_tag
+SET status = 'INACTIVE', expire_date = CURDATE()
+WHERE status = 'ACTIVE'
+  AND tag_id IN (SELECT id FROM tag_definition WHERE code IN ('HUKOU_POP', 'FLOATING_POP'))
+  AND person_id IN (SELECT id FROM person WHERE status IN ('MOVED_OUT', 'DEAD'));
 
 -- 3. 把联动规则写进标签字典：打标签的人看得到，不用去问开发
 UPDATE tag_definition

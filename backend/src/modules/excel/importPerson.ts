@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
-import type { PoolConnection } from 'mysql2/promise';
 import { query, queryOne, execute, withTransaction } from '../../config/db';
+import type { DbConnection } from '../../config/db';
 import { genPersonNo } from '../../utils/id';
 import { validateIdCard, birthFromIdCard, genderFromIdCard } from '../../utils/idcard';
 import { requirePermission } from '../../middleware/rbac';
@@ -148,7 +148,7 @@ const PERSON_ROW_VALUES = `(?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'EXCEL_IMPORT', ?, ?)`;
  * 用多行 VALUES 一次写入整批，再凭唯一的 person_no 精确回查自增 ID——
  * 相比逐行 INSERT，万行级导入的数据库往返从上万次降到几十次。
  */
-async function insertPersons(conn: PoolConnection, persons: any[], userId: number): Promise<Map<string, number>> {
+async function insertPersons(conn: DbConnection, persons: any[], userId: number): Promise<Map<string, number>> {
   const idByNo = new Map<string, number>();
   for (let i = 0; i < persons.length; i += WRITE_CHUNK) {
     const chunk = persons.slice(i, i + WRITE_CHUNK);
@@ -195,7 +195,7 @@ async function insertPersons(conn: PoolConnection, persons: any[], userId: numbe
 }
 
 /** 批量建立家庭成员关联，并在导入到户主时回填家庭户主字段 */
-async function linkFamilyMembers(conn: PoolConnection, persons: any[], idByNo: Map<string, number>): Promise<void> {
+async function linkFamilyMembers(conn: DbConnection, persons: any[], idByNo: Map<string, number>): Promise<void> {
   const members: any[][] = [];
   const headUpdates: { personId: number; familyId: number }[] = [];
 
@@ -218,9 +218,9 @@ async function linkFamilyMembers(conn: PoolConnection, persons: any[], idByNo: M
     const chunk = members.slice(i, i + WRITE_CHUNK);
     await conn.query(
       // 导入建档的人都是本批次新建的，family_member 不可能已存在（uk_fm 撞不上），
-      // 所以不需要 ON DUPLICATE 分支——那还会用到 VALUES() 函数写法，
+      // 所以不需要 ON CONFLICT 分支——那还会用到 excluded.* 写法，
       // 被 test/sql-shape 的「列数=值数」扫描误判成值清单。
-      `INSERT IGNORE INTO family_member (family_id, person_id, relation, is_householder, status)
+      `INSERT OR IGNORE INTO family_member (family_id, person_id, relation, is_householder, status)
        VALUES ${chunk.map(() => '(?,?,?,?,?)').join(', ')}`,
       chunk.flat()
     );
@@ -256,7 +256,7 @@ interface ImportOutcome {
  * 导入最容易出的问题是「静默少算」——数字不报出来，没人会发现。
  */
 async function linkPopulationTags(
-  conn: PoolConnection,
+  conn: DbConnection,
   persons: any[],
   idByNo: Map<string, number>,
   defs: PopulationTagDef[],

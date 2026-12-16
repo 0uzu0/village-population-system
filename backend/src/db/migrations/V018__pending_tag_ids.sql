@@ -8,6 +8,4 @@
 -- 转待核查时保存、确认入库时用 syncPersonTags 回挂（自带户籍/流动互斥）。
 -- Excel 导入的行不选标签，该列为 NULL，行为不变。
 
-ALTER TABLE `import_pending`
-  ADD COLUMN `tag_ids` VARCHAR(255) DEFAULT NULL
-    COMMENT '建档时选择的标签id列表（逗号分隔），确认入库时回挂到人员档案' AFTER `relation`;
+ALTER TABLE `import_pending` ADD COLUMN `tag_ids` TEXT DEFAULT NULL;

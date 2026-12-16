@@ -8,25 +8,25 @@
 --
 -- 安全性：
 -- 1. 只处理 18 位规范号（15 位旧版在入库时已升位为 18 位），且校验字符集；
--- 2. 年/月/日都做范围判断，并用 STR_TO_DATE(...) IS NOT NULL 兜住 02-30 这类不存在的日期
+-- 2. 年/月/日都做范围判断；SQLite 的 date() 会把 02-30 这类溢出日期顺延成 03-01，
+--    因此再用「date(拼出的日期) = 拼出的字符串」判断日期真实合法
 --    ——保证 SET 的值永远不是 NULL，不会把原有出生日期抹掉；
--- 3. birth_date 可空（V001 定义为 DATE DEFAULT NULL），故无 NOT NULL 冲突。
+-- 3. birth_date 可空（V001 定义为 TEXT DEFAULT NULL），故无 NOT NULL 冲突。
 -- 注：不校正 gender（可能有人工核对过的值），性别在保存时按身份证派生即可。
 
 UPDATE `person`
-   SET `birth_date` = STR_TO_DATE(
-         CONCAT(SUBSTRING(`id_card`, 7, 4), '-', SUBSTRING(`id_card`, 11, 2), '-', SUBSTRING(`id_card`, 13, 2)),
-         '%Y-%m-%d')
+   SET `birth_date` = date(
+         substr(`id_card`, 7, 4) || '-' || substr(`id_card`, 11, 2) || '-' || substr(`id_card`, 13, 2))
  WHERE `id_card` IS NOT NULL
-   AND CHAR_LENGTH(TRIM(`id_card`)) = 18
-   AND TRIM(`id_card`) REGEXP '^[0-9]{17}[0-9Xx]$'
-   AND SUBSTRING(`id_card`, 7, 4) BETWEEN '1900' AND '2100'
-   AND SUBSTRING(`id_card`, 11, 2) BETWEEN '01' AND '12'
-   AND SUBSTRING(`id_card`, 13, 2) BETWEEN '01' AND '31'
-   AND STR_TO_DATE(
-         CONCAT(SUBSTRING(`id_card`, 7, 4), '-', SUBSTRING(`id_card`, 11, 2), '-', SUBSTRING(`id_card`, 13, 2)),
-         '%Y-%m-%d') IS NOT NULL
+   AND length(trim(`id_card`)) = 18
+   AND substr(trim(`id_card`), 1, 17) NOT GLOB '*[^0-9]*'
+   AND substr(trim(`id_card`), 18, 1) IN ('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'X', 'x')
+   AND substr(`id_card`, 7, 4) BETWEEN '1900' AND '2100'
+   AND substr(`id_card`, 11, 2) BETWEEN '01' AND '12'
+   AND substr(`id_card`, 13, 2) BETWEEN '01' AND '31'
+   AND date(
+         substr(`id_card`, 7, 4) || '-' || substr(`id_card`, 11, 2) || '-' || substr(`id_card`, 13, 2)
+       ) = substr(`id_card`, 7, 4) || '-' || substr(`id_card`, 11, 2) || '-' || substr(`id_card`, 13, 2)
    AND (`birth_date` IS NULL
-        OR `birth_date` <> STR_TO_DATE(
-             CONCAT(SUBSTRING(`id_card`, 7, 4), '-', SUBSTRING(`id_card`, 11, 2), '-', SUBSTRING(`id_card`, 13, 2)),
-             '%Y-%m-%d'));
+        OR `birth_date` <> date(
+             substr(`id_card`, 7, 4) || '-' || substr(`id_card`, 11, 2) || '-' || substr(`id_card`, 13, 2)));

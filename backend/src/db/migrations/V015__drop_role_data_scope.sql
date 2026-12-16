@@ -12,7 +12,7 @@
 -- 本次一并删掉代码侧的 buildGridFilter() 与全部调用点，这里把列也去掉，
 -- 让「系统里没有网格员权限这个概念」在数据库层面同样成立。
 --
--- 注意：不要改成「带存在性判断」的 DROP COLUMN 变体——那是 MariaDB 的扩展语法，
--- MySQL 8.0 会直接报语法错误。迁移器按 schema_migrations 表保证本文件只执行一次，
+-- 注意：不要改成「带存在性判断」的 DROP COLUMN 变体——SQLite 不支持
+-- DROP COLUMN IF EXISTS 之类的写法。迁移器按 schema_migrations 表保证本文件只执行一次，
 -- 「列已经不存在」这种情况不会发生，也不需要判断。
 ALTER TABLE `sys_role` DROP COLUMN `data_scope`;

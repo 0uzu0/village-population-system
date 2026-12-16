@@ -17,7 +17,7 @@ export interface DisabilityInput {
 
 /**
  * 残疾专项档案读写（person_disability 与 person 一对一）。
- * 全空视为「不是残疾人」→ 删除记录；否则 upsert（INSERT ... ON DUPLICATE KEY UPDATE）。
+ * 全空视为「不是残疾人」→ 删除记录；否则 upsert（INSERT ... ON CONFLICT(person_id) DO UPDATE）。
  */
 export async function saveDisability(
   conn: { query: (sql: string, params?: any[]) => Promise<any> },
@@ -41,13 +41,13 @@ export async function saveDisability(
     `INSERT INTO person_disability
        (person_id, disability_type, disability_level, disability_card, guardian_name, guardian_phone, remark)
      VALUES (?,?,?,?,?,?,?)
-     ON DUPLICATE KEY UPDATE
-       disability_type = VALUES(disability_type),
-       disability_level = VALUES(disability_level),
-       disability_card  = VALUES(disability_card),
-       guardian_name   = VALUES(guardian_name),
-       guardian_phone  = VALUES(guardian_phone),
-       remark          = VALUES(remark)`,
+     ON CONFLICT(person_id) DO UPDATE SET
+       disability_type = excluded.disability_type,
+       disability_level = excluded.disability_level,
+       disability_card  = excluded.disability_card,
+       guardian_name   = excluded.guardian_name,
+       guardian_phone  = excluded.guardian_phone,
+       remark          = excluded.remark`,
     [personId, ...values]
   );
 }

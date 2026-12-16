@@ -77,16 +77,16 @@
 |----|------|
 | 前端 | Vue 3 · TypeScript · Vite · Element Plus · Pinia · Vue Router · ECharts · Axios |
 | 移动端 | Kotlin · Jetpack Compose · Retrofit · OkHttp · kotlinx.serialization · WorkManager |
-| 后端 | Node.js · Express · mysql2 · JWT · zod · exceljs（模块化单体，不拆微服务） |
-| 数据库 | MySQL 8 |
-| 部署 | Docker · Docker Compose · Nginx · GitHub Actions · GHCR（linux/amd64） |
+| 后端 | Node.js · Express · better-sqlite3 · JWT · zod · exceljs（模块化单体，不拆微服务） |
+| 数据库 | SQLite（`better-sqlite3` 同步驱动，单文件 `/app/data/village.db`） |
+| 部署 | Docker 单容器（Express 同时托管前端静态文件）· Docker Compose · GitHub Actions · GHCR（linux/amd64） |
 
 选型说明：
 
 - **模块化单体而非微服务**：一个村的使用量，微服务的运维成本远大于收益；模块边界靠目录和
   权限码约束，需要拆分时按 `backend/src/modules/` 切。
-- **迁移脚本是唯一 schema 来源**：`backend/src/db/migrations/` 下 33 个 SQL，后端启动时自动执行，
-  不手工改库、不用 ORM 的自动同步。
+- **迁移脚本是唯一 schema 来源**：`backend/src/db/migrations/` 下的版本化 SQL（SQLite 方言），
+  后端启动时自动执行并记入 `schema_migrations`，不手工改库、不用 ORM 的自动同步。
 - **MCP 不引入 SDK**：手写 JSON-RPC 2.0 无状态实现，工具只做声明、不写 SQL，回请求既有 REST 接口。
 
 ---
@@ -94,6 +94,7 @@
 ## 目录结构
 
 ```
+├── Dockerfile                      # 多阶段构建：frontend 构建 → backend 构建 → 单容器运行镜像
 ├── frontend/                      # 网页端（Vue 3 + TS）
 │   └── src/
 ├── android/                       # 安卓端（Kotlin + Compose，网格员外勤用）
@@ -107,9 +108,9 @@
 │   ├── src/modules/               # 按业务域分模块：person / family / grid / tag / excel / ledger / mcp …
 │   ├── src/db/migrations/         # 数据库版本化迁移脚本（唯一来源，启动时自动执行）
 │   └── test/                      # vitest（含大量静态守卫测试）
-├── deploy/                        # 生产部署（compose、脚本、.env.example）
-│   ├── docker-compose.yml
-│   └── scripts/                   # update / backup / restore / rollback / doctor / healthcheck / backup-guard
+├── deploy/                        # 生产部署（单容器 compose、脚本、.env.example）
+│   ├── docker-compose.yml         # 单服务 vp-app
+│   └── scripts/                   # update / rollback / healthcheck / backup / restore / migrate-mysql-to-sqlite
 ├── docs/                          # 部署、回滚、数据库、架构规范、移动端设计稿、审计记录
 │   └── archive/                   # 历史快照，只读
 └── .github/workflows/             # CI/CD（docker-publish.yml、android.yml）
@@ -119,14 +120,14 @@
 
 ## 快速开始（本地开发）
 
-需要 Node.js 20+、MySQL 8。
+需要 Node.js 20+。数据库为本地 SQLite 文件，由 `better-sqlite3` 内置，**无需安装或启动 MySQL**。
 
 ```bash
 # 后端
 cd backend
-cp .env.example .env        # 配置数据库连接
+cp .env.example .env        # 可选：配置端口、JWT_SECRET、初始管理员等
 npm install
-npm run dev                 # 启动后自动执行数据库迁移
+npm run dev                 # 启动后自动执行数据库迁移并生成本地 SQLite 文件
 
 # 前端（另开一个终端）
 cd frontend
@@ -143,54 +144,43 @@ npm run dev                 # http://localhost:5173
 
 完整步骤见 [docs/部署文档.md](docs/部署文档.md)，升级与回滚见
 [docs/更新与回滚说明.md](docs/更新与回滚说明.md)，脚本清单见 [deploy/README.md](deploy/README.md)。
+部署形态是**一个容器**：镜像 `ghcr.io/0uzu0/village-population-system`，容器名 `vp-app`，
+Express 同时提供 `/api` 与前端静态页面，SQLite 数据库文件与上传附件分别挂在宿主机目录。
 
 ```bash
 cd deploy
-cp .env.example .env        # 至少改 MYSQL_ROOT_PASSWORD、MYSQL_PASSWORD、JWT_SECRET
-docker compose up -d
+cp .env.example .env        # 至少改 JWT_SECRET、ADMIN_INIT_PASSWORD，按需改 DATA_DIR_HOST / UPLOAD_DIR_HOST
+docker compose up -d        # 启动 vp-app；首次自动建 SQLite 库、跑迁移、创建管理员
 ```
 
-> **升级必须带 `--force-recreate`**，或直接用 `./scripts/update.sh <版本>`。
-> `up -d` 只按镜像 tag 名判断要不要重建：同 tag 重发、或用 `VERSION=latest` 时，
-> 它会认为「无需变更」，镜像拉到了也不会重建容器，表现就是**「部署完了但功能没变」**。
-> 这个坑踩过不止一次，`update.sh` 已经把它固化成默认行为。
+> **升级**：先改 `.env` 里的 `VERSION`（如 `2.9.1`），再运行 `./scripts/update.sh`（也可直接 `./scripts/update.sh 2.9.1`）。
+> 脚本会预检配置，已有库时自动备份，已有容器时把当前版本记到 `deploy/.previous-version`，再拉取新镜像并重建 → 等待健康检查；
+> 失败按 `.previous-version` 自动回滚并报错。手动执行 `docker compose up -d` 时**必须带 `--force-recreate`**：
+> `up -d` 只按镜像 tag 名判断要不要重建，同 tag 重发或 `VERSION=latest` 时它会认为「无需变更」，
+> 镜像拉到了也不会重建容器，表现就是**「部署完了但功能没变」**。
 
-> **镜像体积**：`2.8.5` 起后端约 85MB、前端约 6MB（此前是 153MB / 20.6MB）。
-> 拉取与冷启动都按这个量级估算；那三层浪费是怎么来的、又是怎么去掉的，
-> 见 [docs/更新与回滚说明.md](docs/更新与回滚说明.md) 的 v2.8.5 一节。
+> **从 2.8.x（三容器 + MySQL）升级到 2.9.0** 是架构升级，不能只换镜像：
+> 需先用 `./scripts/migrate-mysql-to-sqlite.sh` 把旧 MySQL 数据导入新 SQLite，并保留旧栈 compose 文件与
+> MySQL 卷以便回滚。完整步骤见 [docs/更新与回滚说明.md](docs/更新与回滚说明.md) 的 v2.9.0 一节。
 
 ### 运维脚本
 
 | 脚本 | 作用 | 什么时候跑 |
 |------|------|-----------|
-| `scripts/update.sh <版本>` | 拉镜像 → 强制重建 → 健康检查 → 失败自动回滚 | 每次升级 |
-| `scripts/healthcheck.sh` | 检查容器与接口是否活着 | 部署后、告警时 |
-| `scripts/doctor.sh` | 一键体检：配置、容器、端口、磁盘、证书、备份新鲜度 | 排查故障、定期巡检 |
-| `scripts/backup.sh` | 备份数据库 + 附件，写 manifest（大小/sha256），可 `--verify` 实导校验 | 每日 cron |
-| `scripts/backup-guard.sh` | **巡检已有备份的完好性**：gzip 完整性、附件包可列出、manifest 的 sha256 是否还对得上、库与附件是否成对、备份是否过期 | 每日 cron（备份之后） |
-| `scripts/restore.sh <文件>` | 从备份恢复数据库 | 灾难恢复 |
-| `scripts/rollback.sh` | 回滚到上一个镜像版本 | 升级后功能异常 |
+| `scripts/update.sh [目标版本]` | 省略版本读 `.env` 的 `VERSION`：预检 → 已有库自动备份 → 记录旧版本 → 拉镜像 → 重建 → 等健康检查，失败自动回滚 | 每次升级 |
+| `scripts/healthcheck.sh [超时秒]` | 检查 `vp-app` 容器状态并轮询 `/api/health`（默认 120 秒） | 部署后、告警时 |
+| `scripts/backup.sh` | SQLite 在线热备 + 附件打包 + `SHA256SUMS`/元信息，并用 `db-verify` 校验；按 `BACKUP_KEEP` 清理（`0` 不清理） | 每日 cron、升级前 |
+| `scripts/restore.sh <备份目录> [--yes]` | 校验后恢复 `village.db` 与附件（自动停/启 `vp-app`） | 灾难恢复 |
+| `scripts/rollback.sh [版本]` | 回滚镜像到指定版本；省略版本时用 `.previous-version` | 升级后功能异常 |
+| `scripts/migrate-mysql-to-sqlite.sh` | 一次性把旧 2.8.x 栈的 MySQL 数据导入新 SQLite | 仅 2.8.x → 2.9.0 升级时 |
 
-`backup.sh` 管「写的时候对不对」，`backup-guard.sh` 管「放久了还对不对」——**备份文件在磁盘上
-静默损坏、被截断、或被误删一半，只有回头校验才发现**。备份没有校验过，就不算有备份。
-
-```bash
-# 建议的 cron（每日 02:00 备份，03:00 巡检）
-0 2 * * * cd /opt/village-population && ./scripts/backup.sh --verify >> backups/backup.log 2>&1
-0 3 * * * cd /opt/village-population && ./scripts/backup-guard.sh --quiet >> backups/guard.log 2>&1
-```
-
-`backup-guard.sh` 有 FAIL 时退出码非 0，可直接接告警：
+备份是「**SQLite 数据库文件 + 宿主机上传目录**」两份成对，放在 `deploy/backups/<时间戳>/`（如 `backups/20261216-020000/`）
+（`village.db`、`uploads.tar.gz`、`SHA256SUMS`、`manifest.txt`）：附件的归属关系在数据库里，缺一份都会导致
+照片找不到主人或彻底丢失。每次备份都会生成校验清单并校验备份可读，**没有校验过的备份不算备份**。
 
 ```bash
-0 3 * * * cd /opt/village-population && ./scripts/backup-guard.sh --quiet \
-  || curl -fsS "https://<你的告警通道>" -d "备份巡检失败，详见 backups/guard.log"
-```
-
-它自己也有测试（12 个场景，覆盖损坏/截断/不成对/sha 不符/过期等失败分支）：
-
-```bash
-bash deploy/scripts/test-backup-guard.sh
+# 建议的 cron（每日 02:00 备份并校验）
+0 2 * * * cd /opt/village-population && ./scripts/backup.sh >> backups/backup.log 2>&1
 ```
 
 ---
@@ -198,10 +188,14 @@ bash deploy/scripts/test-backup-guard.sh
 ## 测试
 
 ```bash
-cd backend  && npm test && npm run lint              # 58 个测试文件 / 706 条
+cd backend  && npm test && npm run lint              # 60 个测试文件 / 740 条
+cd backend  && npm run build && npm run smoke:app    # 108 项运行时冒烟：真实 app + SQLite（需先构建）
 cd frontend && npm test && npm run lint && npm run build   # 7 个测试文件 / 46 条 + 类型检查 + 生产构建
 cd android  && ./gradlew testDebugUnitTest           # 23 个测试类 / 223 条
 ```
+
+`smoke:app` 会临时起真实 app 与临时 SQLite，覆盖登录/改密、各模块 GET、建档与幂等重放、家庭与标签、
+报表快照、MCP 工具调用、Excel 模板与 SPA 回退等运行时路径；它不替代 `npm test`，而是补上单测 mock 掉的那一层。
 
 安卓端的测试集中在**纯函数**上：`util/` 下的文案映射（`PersonText`、`FamilyText`、`KeyGroupText`、`PersonTagText`）、
 排序（`FamilyMemberOrder`）、日期与年龄（`DateText`）、身份证解析、离线缓存键名（`JsonCache`）、
@@ -222,7 +216,8 @@ cd android  && ./gradlew testDebugUnitTest           # 23 个测试类 / 223 条
 用 JUnit 直接跑，覆盖身份证解析、年龄计算、离线队列合并、主题令牌对比度、
 本地缓存的键隔离等。
 
-CI 门禁统一为 `lint → test → build`，任一步失败不发布镜像。
+提交前请在本地跑完上述测试、lint 与构建。当前 `docker-publish.yml` 只构建并推送单镜像（Dockerfile 内执行前后端
+`npm run build`，不跑 lint/单测）；官方镜像发布前请自行确认测试已通过。
 
 ---
 
@@ -318,9 +313,9 @@ release 包挂到 GitHub Release，附件名为 `village-app-<版本>.apk`。
 
 | 文档 | 内容 |
 |------|------|
-| [docs/部署文档.md](docs/部署文档.md) | 从零部署、反向代理、HTTPS、常见故障 |
-| [docs/更新与回滚说明.md](docs/更新与回滚说明.md) | 升级流程、回滚、迁移不可回滚的注意事项 |
-| [docs/数据库设计说明.md](docs/数据库设计说明.md) | 表结构、字段含义、关系与约束 |
+| [docs/部署文档.md](docs/部署文档.md) | 单容器从零部署、反向代理与 HTTPS、常见故障、2.8.x → 2.9.0 升级 |
+| [docs/更新与回滚说明.md](docs/更新与回滚说明.md) | 升级流程、回滚、2.9.0 架构升级与 MySQL→SQLite 迁移手册 |
+| [docs/数据库设计说明.md](docs/数据库设计说明.md) | SQLite 存储与方言、表结构、字段含义、关系与约束 |
 | [docs/架构与设计规范.html](docs/架构与设计规范.html) | 分层、模块边界、编码规范 |
 | [docs/移动端设计说明.html](docs/移动端设计说明.html) | 安卓端交互与状态机 |
 | [docs/移动端改版设计稿.html](docs/移动端改版设计稿.html) | 视觉基准（v4） |

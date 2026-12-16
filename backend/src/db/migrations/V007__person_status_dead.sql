@@ -7,12 +7,9 @@
 -- 清理重复或错误录入的数据仍走删除接口，不再依赖 CANCELLED 状态。
 
 -- 1) status 列注释同步（仍是 VARCHAR(20)，加值不需要改列类型）
-ALTER TABLE `person`
-  MODIFY COLUMN `status` VARCHAR(20) NOT NULL DEFAULT 'NORMAL' COMMENT '状态:NORMAL/MOVED_IN/MOVED_OUT/DEAD';
 
 -- 2) 新增状态生效日期：记死亡日期 / 迁出日期，用于台账核对与追溯
-ALTER TABLE `person`
-  ADD COLUMN `status_date` DATE DEFAULT NULL COMMENT '状态生效日期(死亡/迁出日期)' AFTER `status`;
+ALTER TABLE `person` ADD COLUMN `status_date` TEXT DEFAULT NULL;
 
 -- 3) 存量数据迁移：历史上用 CANCELLED 登记的基本都是死亡人口，统一转为 DEAD。
 --    若其中确有重复/错误录入的数据，请改用「删除人员」清理。

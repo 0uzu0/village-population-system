@@ -9,15 +9,15 @@
 -- 单条状态变更可在详情页自行改回，不走令牌。
 -- =============================================================
 CREATE TABLE IF NOT EXISTS `person_batch_undo` (
-  `id`         BIGINT       NOT NULL AUTO_INCREMENT,
-  `token`      CHAR(48)     NOT NULL COMMENT '撤销令牌（随机 hex）',
-  `user_id`    INT          NOT NULL COMMENT '操作者，只允许本人撤销',
-  `action`     VARCHAR(32)  NOT NULL DEFAULT 'BATCH_STATUS' COMMENT '操作类型',
-  `payload`    JSON         NOT NULL COMMENT '逆操作快照：items[{id,oldStatus,oldStatusDate,oldReason,newStatus}]',
-  `used`       TINYINT      NOT NULL DEFAULT 0 COMMENT '是否已使用',
-  `expires_at` DATETIME     NOT NULL COMMENT '令牌过期时间',
-  `created_at` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_batch_undo_token` (`token`),
-  KEY `idx_batch_undo_expiry` (`expires_at`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='批量操作撤销令牌';
+`id` INTEGER PRIMARY KEY AUTOINCREMENT,
+`token` TEXT NOT NULL,
+`user_id` INTEGER NOT NULL,
+`action` TEXT NOT NULL DEFAULT 'BATCH_STATUS',
+`payload` TEXT NOT NULL,
+`used` INTEGER NOT NULL DEFAULT 0,
+`expires_at` TEXT NOT NULL,
+`created_at` TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+UNIQUE (`token`)
+);
+
+CREATE INDEX IF NOT EXISTS `idx_batch_undo_expiry` ON `person_batch_undo` (`expires_at`);

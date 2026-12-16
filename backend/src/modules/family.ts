@@ -235,7 +235,7 @@ router.post('/auto-group', requirePermission('family:manage'), async (req: Reque
         const relation = isHead ? 'HEAD' : (normalizeRelation(m.relation) ?? 'OTHER');
         await conn.query(
           `INSERT INTO family_member (family_id, person_id, relation, is_householder) VALUES (?,?,?,?)
-           ON DUPLICATE KEY UPDATE relation = VALUES(relation), is_householder = VALUES(is_householder), status = 1, leave_date = NULL`,
+           ON CONFLICT(family_id, person_id) DO UPDATE SET relation = excluded.relation, is_householder = excluded.is_householder, status = 1, leave_date = NULL`,
           [familyId, m.id, relation, isHead ? 1 : 0]
         );
         await conn.query('UPDATE person SET family_id = ?, relation = ? WHERE id = ?', [familyId, relation, m.id]);
@@ -342,7 +342,7 @@ router.post('/', requirePermission('family:manage'), async (req: Request, res: R
     await execute('UPDATE person SET family_id = ?, relation = ? WHERE id = ?', [fid, 'HEAD', body.headPersonId]);
     await execute(
       `INSERT INTO family_member (family_id, person_id, relation, is_householder) VALUES (?,?,?,1)
-       ON DUPLICATE KEY UPDATE relation = 'HEAD', is_householder = 1, status = 1, leave_date = NULL`,
+       ON CONFLICT(family_id, person_id) DO UPDATE SET relation = 'HEAD', is_householder = 1, status = 1, leave_date = NULL`,
       [fid, body.headPersonId, 'HEAD']
     );
   }
@@ -406,7 +406,7 @@ router.post('/:id/members', requirePermission('family:manage'), async (req: Requ
     await closeOtherMemberships(conn, personId, fid, today());
     await conn.query(
       `INSERT INTO family_member (family_id, person_id, relation, is_householder) VALUES (?,?,?,?)
-       ON DUPLICATE KEY UPDATE relation = VALUES(relation), is_householder = VALUES(is_householder), status = 1, leave_date = NULL`,
+       ON CONFLICT(family_id, person_id) DO UPDATE SET relation = excluded.relation, is_householder = excluded.is_householder, status = 1, leave_date = NULL`,
       [fid, personId, relation, isHouseholder]
     );
     await conn.query('UPDATE person SET family_id = ?, relation = ? WHERE id = ?', [fid, relation, personId]);
@@ -472,7 +472,7 @@ router.post('/:id/head', requirePermission('family:manage'), async (req: Request
     await conn.query('UPDATE family_member SET is_householder = 0 WHERE family_id = ?', [fid]);
     await conn.query(
       `INSERT INTO family_member (family_id, person_id, relation, is_householder) VALUES (?,?,?,1)
-       ON DUPLICATE KEY UPDATE is_householder = 1, status = 1`,
+       ON CONFLICT(family_id, person_id) DO UPDATE SET is_householder = 1, status = 1`,
       [fid, personId, 'HEAD']
     );
     await conn.query('UPDATE person SET family_id = ?, relation = ? WHERE id = ?', [fid, 'HEAD', personId]);

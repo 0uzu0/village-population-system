@@ -226,7 +226,7 @@
         <div class="arrow">→</div>
         <div class="box"><div class="lbl">服务层</div><div class="val">services / utils</div></div>
         <div class="arrow">→</div>
-        <div class="box"><div class="lbl">数据层</div><div class="val">config/db · MySQL</div></div>
+        <div class="box"><div class="lbl">数据层</div><div class="val">config/db · SQLite</div></div>
       </div>
       <div class="arch-row" style="margin-top:14px">
         <div class="box"><div class="lbl">横切</div><div class="val">middleware（auth / rbac / audit / rateLimit）</div></div>
@@ -235,6 +235,10 @@
         <div class="arrow">→</div>
         <div class="box"><div class="lbl">约束</div><div class="val">不直连数据库、不自带权限</div></div>
       </div>
+    </div>
+
+    <div class="note">
+      <b>部署形态（v2.9.0 起）：</b>前端构建产物由 Express 直接托管（<code>STATIC_DIR=/app/public</code>），与 API 一起跑在单容器 <code>vp-app</code> 内；数据层是容器内 SQLite 单文件（<code>better-sqlite3</code>，<code>/app/data/village.db</code>，挂自宿主机 <code>DATA_DIR_HOST</code>）。单写入者：写事务由进程内串行队列串行化，按单村单实例部署；不再有 MySQL 容器与前端 nginx 容器。
     </div>
 
     <h3>后端的「服务层」边界</h3>
@@ -473,7 +477,7 @@
     <div class="grid2">
       <div class="card">
         <div class="h">无状态 Streamable HTTP</div>
-        <div class="d">不维护 session，容器可随时重启；响应用 JSON 而非 SSE，nginx 不必关 buffering，也便于 <code>curl</code> 排障。</div>
+        <div class="d">不维护 session，容器可随时重启；响应用 JSON 而非 SSE，前置反向代理不必为 SSE 关 buffering，也便于 <code>curl</code> 排障。</div>
       </div>
       <div class="card">
         <div class="h">工具清单按权限过滤</div>
@@ -753,7 +757,7 @@
     </div>
 
     <div class="note danger">
-      <b>部署前必做：</b>在 NAS 上确认 <code>/api/mcp</code> 经 nginx 转发正常（现有 <code>location /api/</code> 已覆盖），然后跑
+      <b>部署前必做：</b>在 NAS 上确认 <code>POST /api/mcp</code> 可访问（v2.9.0 起由 <code>vp-app</code> 同源直接提供，无需单独为 <code>/api</code> 配 nginx 转发），然后跑
       <code>MCP_URL=… MCP_TOKEN=… npm run mcp:smoke</code>（退出码非 0 即代表有工具坏了）。默认 <code>MCP_WRITE_LEVEL=off</code>，先只读跑通再考虑放开写入。
     </div>
   </section>

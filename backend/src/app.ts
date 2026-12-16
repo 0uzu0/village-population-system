@@ -1,10 +1,13 @@
 // 异步错误兜底必须最先加载：包装路由 handle，async 路由的未捕获异常
 // 将转交统一 errorHandler，而不是成为 unhandledRejection 打崩进程
 import './utils/async-shim';
+import fs from 'fs';
+import path from 'path';
 import express, { Express } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { env } from './config/env';
+import { logger } from './utils/logger';
 import { errorHandler, notFoundHandler } from './middleware/error';
 import { auditMiddleware } from './middleware/audit';
 import { requestLogger } from './middleware/requestLog';
@@ -97,6 +100,38 @@ export function createApp(): Express {
   app.use('/api/reports', reportsModule);
   app.use('/api/status-rules', statusRulesModule);
   app.use('/api/mcp', mcpModule);
+
+  // 前端静态资源（v2.9.0 起由后端直接托管，替代原 frontend/nginx 容器）。
+  // 行为对齐原 nginx.conf：
+  // - /assets/* 文件名带内容哈希 → 长缓存 immutable；缺失的资源返回 404（不能被 HTML 冒充）；
+  // - index.html 不缓存 —— 「新版本有没有生效」取决于用户手里是哪份 index.html；
+  // - 其余 GET 走 Vue Router history 回退到 index.html；
+  // - /api/* 未匹配仍走 JSON 404（下面的 fallback 显式跳过），附件下载继续由 /api/files 提供。
+  const indexHtml = path.join(env.staticDir, 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    app.use(
+      express.static(env.staticDir, {
+        index: 'index.html',
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      // 带扩展名的路径（缺失的 js/css/图片）不要回退成 HTML
+      if (path.extname(req.path)) return next();
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexHtml);
+    });
+  } else {
+    // 本地后端开发（vite dev 自带页面）或静态目录配错时提示，但不阻断 API
+    logger.warn('static-dir-missing', { staticDir: env.staticDir });
+  }
 
   // 未匹配路由与错误处理
   app.use(notFoundHandler);

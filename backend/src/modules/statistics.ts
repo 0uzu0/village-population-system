@@ -73,13 +73,15 @@ router.get('/distributions', requirePermission('statistics:view'), async (req: R
   const age = await query<any>(
     `SELECT
        CASE
-         WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) < 18 THEN '0-17岁'
-         WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 18 AND 35 THEN '18-35岁'
-         WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 36 AND 59 THEN '36-59岁'
-         WHEN TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) BETWEEN 60 AND 79 THEN '60-79岁'
+         WHEN TIMESTAMPDIFF('YEAR', birth_date, CURDATE()) < 18 THEN '0-17岁'
+         WHEN TIMESTAMPDIFF('YEAR', birth_date, CURDATE()) BETWEEN 18 AND 35 THEN '18-35岁'
+         WHEN TIMESTAMPDIFF('YEAR', birth_date, CURDATE()) BETWEEN 36 AND 59 THEN '36-59岁'
+         WHEN TIMESTAMPDIFF('YEAR', birth_date, CURDATE()) BETWEEN 60 AND 79 THEN '60-79岁'
          ELSE '80岁及以上'
        END AS band, COUNT(*) AS cnt
-     FROM person p WHERE ${activeSql('p')} AND birth_date IS NOT NULL     GROUP BY band ORDER BY FIELD(band,'0-17岁','18-35岁','36-59岁','60-79岁','80岁及以上')`
+     FROM person p WHERE ${activeSql('p')} AND birth_date IS NOT NULL
+     GROUP BY band
+     ORDER BY CASE band WHEN '0-17岁' THEN 1 WHEN '18-35岁' THEN 2 WHEN '36-59岁' THEN 3 WHEN '60-79岁' THEN 4 ELSE 5 END`
   );
 
   const gender = await query<any>(

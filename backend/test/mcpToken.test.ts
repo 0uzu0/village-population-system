@@ -232,15 +232,15 @@ describe('安全边界守卫', () => {
       'utf8'
     );
     // 只存 hash：出现「token VARCHAR」这种列名就说明有人改了主意
-    expect(sql).toMatch(/`token_hash` CHAR\(64\) NOT NULL/);
-    expect(sql).toMatch(/UNIQUE KEY `uk_mcp_token_hash`/);
+    expect(sql).toMatch(/`token_hash` TEXT NOT NULL/);
+    expect(sql).toMatch(/UNIQUE\s*\(`token_hash`\)/);
     expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS/);
     // 三条失效路径所需的列必须在
     expect(sql).toMatch(/`token_version`/);
     expect(sql).toMatch(/`expires_at`/);
     expect(sql).toMatch(/`revoked_at`/);
     // scope 默认只读
-    expect(sql).toMatch(/`scope` VARCHAR\(8\) NOT NULL DEFAULT 'read'/);
+    expect(sql).toMatch(/`scope` TEXT NOT NULL DEFAULT 'read'/);
     // 无外键（全库统一约定）
     expect(sql).not.toMatch(/FOREIGN KEY/i);
   });

@@ -72,18 +72,22 @@ describe('其它写入路径同样以身份证为准', () => {
 describe('V013 迁移：回填已有档案的出生日期', () => {
   it('是对 person 的纯 DML UPDATE，可重复执行', () => {
     expect(migSrc).toMatch(/UPDATE\s+`person`/i);
-    expect(migSrc).toContain('SET `birth_date` = STR_TO_DATE(');
-    expect(migSrc).toContain("`birth_date` <> STR_TO_DATE(");
+    // SQLite：date(substr(...)||'-'||substr(...)||'-'||substr(...)) 替代 MySQL 的 STR_TO_DATE
+    expect(migSrc).toContain('SET `birth_date` = date(');
+    expect(migSrc).toContain("`birth_date` <> date(");
     // 纯 DML：不含 DDL，迁移器事务回滚有效
     expect(/^\s*(ALTER|CREATE|DROP|TRUNCATE|RENAME)\s/im.test(migSrc)).toBe(false);
   });
 
   it('含日期合法性护栏，绝不把 birth_date 写成 NULL', () => {
-    expect(migSrc).toContain("SUBSTRING(`id_card`, 7, 4) BETWEEN '1900' AND '2100'");
-    expect(migSrc).toContain("SUBSTRING(`id_card`, 11, 2) BETWEEN '01' AND '12'");
-    expect(migSrc).toContain("SUBSTRING(`id_card`, 13, 2) BETWEEN '01' AND '31'");
-    expect(migSrc).toContain("'%Y-%m-%d') IS NOT NULL");
-    expect(migSrc).toContain('CHAR_LENGTH(TRIM(`id_card`)) = 18');
+    expect(migSrc).toContain("substr(`id_card`, 7, 4) BETWEEN '1900' AND '2100'");
+    expect(migSrc).toContain("substr(`id_card`, 11, 2) BETWEEN '01' AND '12'");
+    expect(migSrc).toContain("substr(`id_card`, 13, 2) BETWEEN '01' AND '31'");
+    // SQLite 的 date() 会把 02-30 顺延成 03-01，所以必须再用「拼出的串 = date(串)」判真实合法
+    expect(migSrc).toMatch(/date\([\s\S]*?\) = substr\(`id_card`, 7, 4\) \|\| '-' \|\| substr\(`id_card`, 11, 2\) \|\| '-' \|\| substr\(`id_card`, 13, 2\)/);
+    expect(migSrc).toContain('length(trim(`id_card`)) = 18');
+    // 字符集/校验位护栏（18 位，前 17 位数字，末位数字或 X/x）
+    expect(migSrc).toContain("substr(trim(`id_card`), 1, 17) NOT GLOB '*[^0-9]*'");
   });
 });
 

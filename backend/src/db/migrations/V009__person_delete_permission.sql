@@ -9,15 +9,14 @@
 -- 这正是本次收紧的目的。
 
 -- 1) 新增权限。
---    不显式给 id：sys_permission.id 是 AUTO_INCREMENT，且 MySQL 不允许
---    INSERT ... VALUES ((SELECT ... FROM 目标表)) —— 即便带 ON DUPLICATE KEY
---    也会报 ER_UPDATE_TABLE_USED（1093）。依赖唯一索引 uk_perm_code 保证幂等。
+--    不显式给 id：sys_permission.id 是自增主键，依赖唯一索引 uk_perm_code
+--    配合 ON CONFLICT DO UPDATE 保证幂等（SQLite 方言）。
 INSERT INTO `sys_permission` (`code`, `name`, `type`, `sort`) VALUES
   ('person:delete', '删除人员', 'ACTION', 100)
-ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `type` = VALUES(`type`);
+ON CONFLICT(code) DO UPDATE SET `name` = excluded.`name`, `type` = excluded.`type`;
 
--- 2) 仅授予系统管理员（幂等：INSERT IGNORE + uk_rp 唯一索引防重复）
-INSERT IGNORE INTO `sys_role_permission` (`role_id`, `permission_id`)
+-- 2) 仅授予系统管理员（幂等：INSERT OR IGNORE + uk_rp 唯一索引防重复）
+INSERT OR IGNORE INTO `sys_role_permission` (`role_id`, `permission_id`)
 SELECT r.id, p.id
 FROM `sys_role` r, `sys_permission` p
 WHERE r.code = 'SYSTEM_ADMIN' AND p.code = 'person:delete';

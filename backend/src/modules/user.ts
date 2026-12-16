@@ -63,7 +63,7 @@ router.post('/', requirePermission('user:manage'), async (req: Request, res: Res
       [body.username, hashPassword(body.password!), body.realName, body.phone || null, body.email || null, isAdmin ? 1 : 0]
     );
     const uid = r[0].insertId;
-    if (roleId) await conn.query('INSERT IGNORE INTO sys_user_role (user_id, role_id) VALUES (?,?)', [uid, roleId]);
+    if (roleId) await conn.query('INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?,?)', [uid, roleId]);
   });
 
   await writeAudit({ userId: req.user!.id, username: req.user!.username, action: 'user:create', request: { username: body.username, isAdmin }, result: 'SUCCESS', ip: req.ip });
@@ -92,7 +92,7 @@ router.put('/:id', requirePermission('user:manage'), async (req: Request, res: R
     if (isAdmin !== undefined) {
       await conn.query('UPDATE sys_user SET is_admin = ? WHERE id = ?', [isAdmin ? 1 : 0, id]);
       await conn.query('DELETE FROM sys_user_role WHERE user_id = ?', [id]);
-      if (roleId) await conn.query('INSERT IGNORE INTO sys_user_role (user_id, role_id) VALUES (?,?)', [id, roleId]);
+      if (roleId) await conn.query('INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?,?)', [id, roleId]);
     }
   });
   // 角色/管理员开关变更、重置密码后必须让权限缓存立即失效，

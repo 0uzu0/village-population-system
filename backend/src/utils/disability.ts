@@ -45,14 +45,14 @@ export function buildDisabilityLevelFilter(
   if (min != null && max != null) {
     const lo = Math.min(min, max);
     const hi = Math.max(min, max);
-    where.push("CAST(SUBSTRING(pd.disability_level, 7) AS UNSIGNED) BETWEEN ? AND ?");
+    where.push("CAST(SUBSTRING(pd.disability_level, 7) AS INTEGER) BETWEEN ? AND ?");
     params.push(lo, hi);
   } else if (min != null) {
     // 一级最重：只要下界即表示「不轻于该等级」，数字 <= min
-    where.push('CAST(SUBSTRING(pd.disability_level, 7) AS UNSIGNED) <= ?');
+    where.push('CAST(SUBSTRING(pd.disability_level, 7) AS INTEGER) <= ?');
     params.push(min);
   } else if (max != null) {
-    where.push('CAST(SUBSTRING(pd.disability_level, 7) AS UNSIGNED) >= ?');
+    where.push('CAST(SUBSTRING(pd.disability_level, 7) AS INTEGER) >= ?');
     params.push(max);
   }
   return { where: where.join(' AND '), params };
