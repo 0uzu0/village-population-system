@@ -359,6 +359,76 @@ async function main() {
       expect('GET /api/excel/template/update (binary)', r.status === 200 && r.text.length > 500, `HTTP ${r.status} len=${r.text.length}`);
     }
 
+    // ---------- 退役军人与优抚对象补充字段（V036） ----------
+    {
+      const ExcelJS = require('exceljs');
+      // 1) 建档时直接带 V036 字段：入伍/退伍时间精确到月，身份类别存字典码
+      const idC = makeId('11010519491231004');
+      r = await api('POST', '/api/persons', {
+        name: '赵退役', gender: 'MALE', idCard: idC, village: '冒烟村', gridId,
+        enlistDate: '1975-01', dischargeDate: '1978-03', preferentialIdentity: 'COMBAT_PARTICIPANT',
+      });
+      expectOk('POST /api/persons (veteran fields)', r);
+      const idC_server = r.json?.data?.id;
+      expect('veteran person id', Number.isInteger(idC_server), JSON.stringify(r.json).slice(0, 200));
+      r = await api('GET', '/api/persons/' + idC_server);
+      const pdC = r.json?.data || {};
+      expect(
+        'person detail returns enlist/discharge/preferential',
+        pdC.enlistDate === '1975-01' && pdC.dischargeDate === '1978-03' && pdC.preferentialIdentity === 'COMBAT_PARTICIPANT',
+        JSON.stringify({ e: pdC.enlistDate, d: pdC.dischargeDate, p: pdC.preferentialIdentity })
+      );
+
+      // 2) 名单更新导入：源表用中文年月与带序号的优抚类别，「17.无」视为未填
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('名单');
+      ws.addRow(['姓名', '身份证号', '入伍时间', '退伍时间', '系统内身份类别']);
+      ws.addRow(['赵退役', idC, '1975年01月', '1978年3月', '13.60周岁以上农村籍退役士兵']);
+      ws.addRow(['张测试', idA, '1980-06', '', '17.无']);
+      const buf = await wb.xlsx.writeBuffer();
+      const fd = new FormData();
+      fd.append(
+        'file',
+        new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+        'veteran-smoke.xlsx'
+      );
+      r = await apiMultipart('/api/excel/import-update/preview', fd);
+      expectOk('POST /api/excel/import-update/preview (veteran fields)', r);
+      const vb = r.json?.data?.batchId;
+      expect('veteran preview batchId', Number.isInteger(vb), JSON.stringify(r.json?.data || {}).slice(0, 160));
+      if (Number.isInteger(vb)) {
+        r = await api('POST', '/api/excel/import-update/apply', {
+          batchId: vb,
+          fields: ['enlist_date', 'discharge_date', 'preferential_identity'],
+          applyTags: false,
+        });
+        expectOk('POST /api/excel/import-update/apply (veteran fields)', r);
+        r = await api('GET', '/api/persons/' + idC_server);
+        const pdC2 = r.json?.data || {};
+        expect(
+          'veteran import normalized to dict code + YYYY-MM',
+          pdC2.enlistDate === '1975-01' && pdC2.dischargeDate === '1978-03' && pdC2.preferentialIdentity === 'RURAL_VETERAN_60',
+          JSON.stringify({ e: pdC2.enlistDate, d: pdC2.dischargeDate, p: pdC2.preferentialIdentity })
+        );
+        r = await api('GET', '/api/persons/' + idA_server);
+        const pdA = r.json?.data || {};
+        expect(
+          '「17.无」按未填处理、不写库（张测试身份类别仍为空）',
+          !pdA.preferentialIdentity,
+          JSON.stringify(pdA.preferentialIdentity)
+        );
+        r = await api('POST', `/api/excel/import-update/${vb}/undo`, {});
+        expectOk('POST /api/excel/import-update/:id/undo (veteran fields)', r);
+        r = await api('GET', '/api/persons/' + idC_server);
+        const pdC3 = r.json?.data || {};
+        expect(
+          'veteran undo restored',
+          pdC3.enlistDate === '1975-01' && pdC3.preferentialIdentity === 'COMBAT_PARTICIPANT',
+          JSON.stringify({ e: pdC3.enlistDate, p: pdC3.preferentialIdentity })
+        );
+      }
+    }
+
     // ---------- Excel：专项台账导入（同样覆盖 IN (?) 占位符修复） ----------
     {
       const ExcelJS = require('exceljs');

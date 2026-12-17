@@ -110,6 +110,18 @@
         <el-empty v-else description="暂无残疾建档信息" :image-size="60" />
       </div>
 
+      <!-- 退役军人与优抚对象补充字段（V036） -->
+      <div class="vp-card">
+        <div class="card-title">退役与优抚</div>
+        <el-descriptions :column="3" border>
+          <el-descriptions-item label="入伍时间">{{ person?.enlistDate || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="退伍时间">{{ person?.dischargeDate || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="系统内身份类别">
+            {{ preferentialLabel(person?.preferentialIdentity) || '—' }}
+          </el-descriptions-item>
+        </el-descriptions>
+      </div>
+
       <!-- 人口标签 -->
       <div class="vp-card">
         <div class="card-title">人口标签</div>
@@ -234,6 +246,7 @@ import { parseFrom } from '@/utils/nav';
 import { useAuthStore } from '@/stores/auth';
 import { statusLabel, statusTagType } from '@/utils/personStatus';
 import { genderLabel, relationLabel } from '@/utils/format';
+import { preferentialLabel } from '@/utils/preferential';
 import TagPill from '@/components/TagPill.vue';
 import PersonFormDialog from '@/components/PersonFormDialog.vue';
 import StatusChangeDialog from '@/components/StatusChangeDialog.vue';

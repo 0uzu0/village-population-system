@@ -10,6 +10,7 @@ import { normalizeRelation } from '../../utils/relation';
 import { STATUS_LABELS, isActiveStatus } from '../../utils/personStatus';
 import { formatDate } from '../../utils/date';
 import { isPopulationTagCode } from '../../utils/populationTags';
+import { parsePreferentialIdentity } from '../../utils/preferential';
 import ExcelJS from 'exceljs';
 import {
   upload,
@@ -61,14 +62,31 @@ import {
 const router = Router();
 
 /** 允许从 Excel 更新的字段。field 是接口字段名，dbColumn 是 person 的列名。 */
-export const UPDATABLE_FIELDS = [
+export interface UpdatableField {
+  field: string;
+  label: string;
+  column: string;
+  dbColumn: string;
+  /**
+   * 可选归一化：把表里的各种写法统一成入库口径（如「1975年01月」「1975/1」
+   * 和 Excel 序列号都归一成 YYYY-MM）；返回 error 时这一行判冲突并给出原因。
+   * 返回 skip 表示「这列填的是占位值（如优抚类别的『无』），按未填处理、不覆盖库里已有值」。
+   */
+  normalize?: (text: string) => { value: string } | { error: string } | { skip: true };
+}
+
+export const UPDATABLE_FIELDS: readonly UpdatableField[] = [
   { field: 'phone', label: '手机号', column: '手机号', dbColumn: 'phone' },
   { field: 'phone_backup', label: '备用手机号', column: '备用手机号', dbColumn: 'phone_backup' },
   { field: 'hukou_address', label: '户籍地址', column: '户籍地址', dbColumn: 'hukou_address' },
   { field: 'live_address', label: '实际居住地址', column: '实际居住地址', dbColumn: 'live_address' },
   { field: 'village', label: '所属村庄', column: '所属村庄', dbColumn: 'village' },
   { field: 'grid_id', label: '所属网格', column: '网格编号', dbColumn: 'grid_id' },
-] as const;
+  // 退役军人与优抚对象补充字段（V036）
+  { field: 'enlist_date', label: '入伍时间', column: '入伍时间', dbColumn: 'enlist_date', normalize: normalizeVeteranMonth },
+  { field: 'discharge_date', label: '退伍时间', column: '退伍时间', dbColumn: 'discharge_date', normalize: normalizeVeteranMonth },
+  { field: 'preferential_identity', label: '系统内身份类别', column: '系统内身份类别', dbColumn: 'preferential_identity', normalize: normalizePreferentialIdentity },
+];
 
 /** 只报差异、不写库的字段（各自的正确入口见文件头注释第 5 条） */
 const REPORT_ONLY_FIELDS = [
@@ -151,6 +169,66 @@ const normCard = (v: unknown): string =>
     .toUpperCase();
 const normText = (v: unknown): string => String(v ?? '').trim();
 
+/**
+ * 入伍时间 / 退伍时间归一化为 YYYY-MM（填表说明要求精确到月）。
+ *
+ * 源表里这一列是混着来的：Excel 日期单元格（读取后变成序列号，基本都是当月 1 日，
+ * 也有个别填了具体日）、「1975年01月」「1975年1月」「1975/1」「1975-1」「1975.01」
+ * 这类手写文本，以及「197501」这种纯数字。统一归到月份，存库口径一致。
+ * 认不出来的返回 error，由预检判冲突并给出原文，绝不猜着写库。
+ */
+export function normalizeVeteranMonth(text: string): { value: string } | { error: string } {
+  const raw = String(text ?? '').trim();
+  if (!raw) return { error: '时间为空' };
+  // 全角数字/符号归一，避免从 Word/微信复制来的内容因全角字符判失败
+  const s = raw
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[／]/g, '/')
+    .replace(/[－—–]/g, '-')
+    .replace(/[．。]/g, '.')
+    .replace(/\s+/g, '');
+  const fmt = (y: number, m: number): { value: string } | { error: string } =>
+    y >= 1900 && y <= 2100 && m >= 1 && m <= 12
+      ? { value: `${y}-${String(m).padStart(2, '0')}` }
+      : { error: `「${raw}」不是有效年月，应填 YYYY-MM（如 1975-01）` };
+  // Excel 日期序列号（1900 日期系统，1899-12-30 起算；只认 1900-01-01 ~ 2100-12-31 区间）
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial >= 2 && serial <= 73415) {
+      const d = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+      return fmt(d.getUTCFullYear(), d.getUTCMonth() + 1);
+    }
+  }
+  // 1975-01 / 1975/1 / 1975.1 / 1975年1月 / 1975年01 / 1975月3月
+  let m = s.match(/^(\d{4})\s*[-/.年月]\s*(\d{1,2})\s*月?$/);
+  if (m) return fmt(Number(m[1]), Number(m[2]));
+  // 1975-01-15 / 1975/1/15（带日的，取年月）
+  m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return fmt(Number(m[1]), Number(m[2]));
+  // 197501 或 19750115（纯数字，前 6 位为年月）
+  m = s.match(/^(\d{4})(\d{2})(\d{2})?$/);
+  if (m) return fmt(Number(m[1]), Number(m[2]));
+  return { error: `「${raw}」无法识别为年月，应填 YYYY-MM（如 1975-01）` };
+}
+
+/**
+ * 优抚对象「系统内身份类别」归一化：源表写的是带序号的中文（如「1.残疾军人」），
+ * 也兼容直接写字典码；「无 / 17.无」这类占位值按未填处理（skip，不覆盖库里已有值）。
+ * 认不出的写法判冲突并给原文，避免把口径外的新类别悄悄写进库。
+ */
+export function normalizePreferentialIdentity(
+  text: string
+): { value: string } | { error: string } | { skip: true } {
+  const parsed = parsePreferentialIdentity(text);
+  if (parsed.kind === 'empty') return { skip: true };
+  if (parsed.kind === 'unknown') {
+    return {
+      error: `「${parsed.raw}」不是可识别的系统内身份类别（如 残疾军人、烈士遗属、在乡复员人员、参战退役人员、60周岁以上农村籍退役士兵）`,
+    };
+  }
+  return { value: parsed.code };
+}
+
 /** 这一行在更新列集里的原始文本：导出的结果是「用户填过的表 + 判定列」，改完可直接再传 */
 const pickRaw = (row: Record<string, any>): Record<string, string> =>
   Object.fromEntries(UPDATE_IMPORT_COLUMNS.map((c) => [c, normText(row[c])]));
@@ -180,10 +258,14 @@ interface PersonRow {
   relation: string | null;
   status: string;
   row_version: number;
+  enlist_date: string | null;
+  discharge_date: string | null;
+  preferential_identity: string | null;
 }
 
 const PERSON_SELECT = `SELECT p.id, p.person_no, p.id_card, p.name, p.gender, p.birth_date, p.phone, p.phone_backup,
               p.hukou_address, p.live_address, p.village, p.grid_id, p.relation, p.status, p.row_version,
+              p.enlist_date, p.discharge_date, p.preferential_identity,
               g.grid_no, f.family_no
          FROM person p
          LEFT JOIN grid g ON g.id = p.grid_id
@@ -554,7 +636,7 @@ function judgeRow(row: Record<string, any>, rowNo: number, ctx: JudgeContext): P
 
   // ===== 可更新字段：空单元格 = 本次没核对，不改 =====
   for (const def of UPDATABLE_FIELDS) {
-    const text = normText(row[def.column]);
+    let text = normText(row[def.column]);
     if (!text) continue;
 
     if (def.field === 'grid_id') {
@@ -570,11 +652,35 @@ function judgeRow(row: Record<string, any>, rowNo: number, ctx: JudgeContext): P
       continue;
     }
 
+    // 有归一化规则的列（入伍/退伍时间）：先把表里的写法统一成入库口径再比对
+    if (def.normalize) {
+      const normalized = def.normalize(text);
+      if ('skip' in normalized) continue;
+      if ('error' in normalized) {
+        return { ...plan, action: 'CONFLICT', changes: [], tagAdds: [], tagSkips: [], reason: normalized.error };
+      }
+      text = normalized.value;
+    }
+
     const oldText = normText((person as any)[def.field]);
     if (text === oldText) continue;
     plan.changes.push({ field: def.field, label: def.label, oldValue: oldText || '（空）', newValue: text });
     plan.target[def.field] = { raw: text, text };
     plan.before[def.field] = { raw: (person as any)[def.field] ?? null, text: oldText };
+  }
+
+  // 同一次更新里两个时间都要改（或其中一个在库、一个在表）时，校验先后顺序
+  const enlistAfter = normText(plan.target.enlist_date?.raw ?? person.enlist_date);
+  const dischargeAfter = normText(plan.target.discharge_date?.raw ?? person.discharge_date);
+  if (enlistAfter && dischargeAfter && enlistAfter > dischargeAfter) {
+    return {
+      ...plan,
+      action: 'CONFLICT',
+      changes: [],
+      tagAdds: [],
+      tagSkips: [],
+      reason: `入伍时间 ${enlistAfter} 晚于退伍时间 ${dischargeAfter}`,
+    };
   }
 
   // ===== 只报差异的字段：让用户知道「这几列我看到了，但请到对应模块改」 =====
@@ -694,6 +800,12 @@ router.post(
         minHeaderMatches: 2,
         // 5 列旧名单缺「性别/手机号」等列；严格模式让缺列按空处理，避免按位置读到「人员类别」
         strictHeader: true,
+        // 业务原表表头与模板同义不同字：兼容「退役时间」等写法，避免新列整列读空
+        headerAliases: {
+          入伍时间: ['入伍日期', '入伍年月'],
+          退伍时间: ['退役时间', '退伍年月'],
+          系统内身份类别: ['优抚类别', '优抚身份类别', '优抚对象类别'],
+        },
       });
     } catch (err) {
       safeUnlink(req.file.path);

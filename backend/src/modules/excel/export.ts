@@ -8,6 +8,7 @@ import { buildDisabilityLevelFilter, disabilityLevelLabel } from '../../utils/di
 import { formatDateOrEmpty } from '../../utils/date';
 import { activeSql } from '../../utils/personStatus';
 import { FOCUS_GROUPS } from '../../utils/focusGroups';
+import { preferentialLabel } from '../../utils/preferential';
 import { queryEnum } from '../../utils/schema';
 import { buildKeywordFilter } from '../../services/personQuery';
 import { UPLOAD_DIR } from './shared';
@@ -102,6 +103,10 @@ export const EXPORT_FIELDS: { key: string; label: string }[] = [
   { key: 'guardian_phone', label: '监护人手机' },
   { key: 'family_condition', label: '家庭情况描述' },
   { key: 'health_assessment', label: '身体评估结果' },
+  // 退役军人与优抚对象补充字段（V036）
+  { key: 'enlist_date', label: '入伍时间' },
+  { key: 'discharge_date', label: '退伍时间' },
+  { key: 'preferential_identity', label: '系统内身份类别' },
   // 重点人群标志列（由 person_tag 关联得出，见 EXPORT_TAG_FLAGS）
   ...EXPORT_TAG_FLAGS.map((f) => ({ key: f.key, label: f.label })),
   { key: 'tags', label: '全部标签' },
@@ -260,6 +265,8 @@ export function toPersonRowValues(row: any, tagNameMap: Map<string, string>): Re
   values.grid_name = row.grid_name || '';
   values.family_name = row.family_name || '';
   values.status = row.status || '';
+  // 优抚对象「系统内身份类别」存的是字典码，导出翻成中文（台账直接可读）
+  values.preferential_identity = preferentialLabel(row.preferential_identity);
   // 残疾等级导出中文全称（一级（极重度）），台账直接可读
   values.disability_level_label = disabilityLevelLabel(row.disability_level);
   for (const def of EXPORT_TAG_FLAGS) {

@@ -251,6 +251,7 @@ router.get('/query', requirePermission('keygroup:view'), async (req: Request, re
     `SELECT p.id, p.person_no, p.name, p.gender, p.birth_date, p.id_card, p.phone, p.phone_backup,
             p.grid_id, g.name AS grid_name, p.family_id, f.family_no AS family_name, p.status,
             p.bank_account, p.subsidy_amount, p.family_condition, p.health_assessment,
+            p.enlist_date, p.discharge_date, p.preferential_identity,
             p.hukou_address, p.live_address
             ${disabilityCols}
      ${fromSql}
@@ -298,6 +299,10 @@ router.get('/query', requirePermission('keygroup:view'), async (req: Request, re
     subsidyAmount: r.subsidy_amount != null ? Number(r.subsidy_amount) : null,
     familyCondition: r.family_condition,
     healthAssessment: r.health_assessment,
+    // 退役军人与优抚对象补充字段（V036）
+    enlistDate: r.enlist_date ?? null,
+    dischargeDate: r.discharge_date ?? null,
+    preferentialIdentity: r.preferential_identity ?? null,
     disability: r.disability_person_id ? {
       type: r.disability_type,
       level: r.disability_level,

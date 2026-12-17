@@ -94,6 +94,12 @@ const FIELD_LABELS: Record<string, string> = {
   familyCondition: '家庭状况',
   health_assessment: '健康评估',
   healthAssessment: '健康评估',
+  enlist_date: '入伍时间',
+  enlistDate: '入伍时间',
+  discharge_date: '退伍时间',
+  dischargeDate: '退伍时间',
+  preferential_identity: '系统内身份类别',
+  preferentialIdentity: '系统内身份类别',
 };
 
 function fieldLabel(f: string): string {

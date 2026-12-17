@@ -4,7 +4,7 @@
 #
 # 用法：
 #   ./update.sh                # 目标版本取 deploy/.env 的 VERSION（推荐：先改 .env）
-#   ./update.sh 2.9.1          # 也可直接传版本号（v 前缀自动去掉；等价于先改 .env 的 VERSION）
+#   ./update.sh 2.10.0          # 也可直接传版本号（v 前缀自动去掉；等价于先改 .env 的 VERSION）
 #
 # 步骤：预检 → 已有数据库时自动备份 → 记录当前版本到 .previous-version →
 #       拉取镜像 → 重建 vp-app → 等待健康检查；失败自动回滚到上一版本并非零退出。
@@ -23,15 +23,15 @@ usage() {
   cat >&2 <<'EOF'
 用法: ./update.sh [目标版本]
 
-  目标版本   镜像标签（如 2.9.1，不带 v）；省略时读取 deploy/.env 的 VERSION
+  目标版本   镜像标签（如 2.10.0，不带 v）；省略时读取 deploy/.env 的 VERSION
   -h, --help 显示本帮助
 
 流程：预检 .env → 已有数据库时自动备份 → 记录当前版本到 .previous-version →
       拉取镜像 → 重建 vp-app → 健康检查；失败自动回滚到上一版本并非零退出。
 
 示例:
-  sed -i 's/^VERSION=.*/VERSION=2.9.1/' .env && ./update.sh
-  ./update.sh 2.9.1
+  sed -i 's/^VERSION=.*/VERSION=2.10.0/' .env && ./update.sh
+  ./update.sh 2.10.0
 EOF
 }
 

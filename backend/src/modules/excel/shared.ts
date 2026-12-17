@@ -82,6 +82,10 @@ export const UPDATE_IMPORT_COLUMNS = [
   '实际居住地址',
   '所属村庄',
   '网格编号',
+  // 退役军人与优抚对象补充字段（V036）：按填表说明精确到月，填 YYYY-MM
+  '入伍时间',
+  '退伍时间',
+  '系统内身份类别',
   '人员类别',
   '依据/备注',
   '生效日期',
@@ -286,6 +290,12 @@ export interface ReadColumnsOptions {
    * 把标签当手机号/地址写进档案。
    */
   strictHeader?: boolean;
+  /**
+   * 表头别名：规范列名 → 可接受的其它表头写法。
+   * 用于兼容业务原表里的同义表头（如「退役时间」→「退伍时间」），
+   * 避免用户拿着原表直接上传时新列整列读空。
+   */
+  headerAliases?: Record<string, string[]>;
 }
 
 /**
@@ -345,8 +355,20 @@ export async function readRowsByColumns(
     if (text && !headerMap.has(text)) headerMap.set(text, colNumber);
   });
 
+  // 表头定位：先按规范列名找，找不到再按别名找（见 ReadColumnsOptions.headerAliases）
+  const aliasOf = options.headerAliases ?? {};
+  const findCol = (canonical: string): number | undefined => {
+    const key = canonical.replace(/[\s　]/g, '');
+    if (headerMap.has(key)) return headerMap.get(key);
+    for (const alias of aliasOf[canonical] ?? []) {
+      const aliasKey = alias.replace(/[\s　]/g, '');
+      if (headerMap.has(aliasKey)) return headerMap.get(aliasKey);
+    }
+    return undefined;
+  };
+
   // 表头识别度校验：至少要能对上模板的一半列，否则说明文件根本不是这个模板
-  const matched = columns.filter((c) => headerMap.has(c.replace(/[\s　]/g, ''))).length;
+  const matched = columns.filter((c) => findCol(c) !== undefined).length;
   const minHeaderMatches = options.minHeaderMatches ?? Math.ceil(columns.length / 2);
   const useHeader = matched > 0 && matched >= minHeaderMatches;
 
@@ -366,7 +388,7 @@ export async function readRowsByColumns(
    * 误当成残疾类别写进档案，比直接报错危险得多。
    */
   if (useHeader && requiredColumns?.length) {
-    const missing = requiredColumns.filter((c) => !headerMap.has(c.replace(/[\s　]/g, '')));
+    const missing = requiredColumns.filter((c) => findCol(c) === undefined);
     if (missing.length) {
       throw new AppError(
         `模板缺少必需的列：${missing.join('、')}。该模板可能是旧版本，请重新下载后再导入`,
@@ -380,10 +402,9 @@ export async function readRowsByColumns(
     if (rowNumber === 1) return; // 跳过表头
     const obj: Record<string, any> = {};
     columns.forEach((c, i) => {
-      const key = c.replace(/[\s　]/g, '');
       // 按表头取列号；表头没有该列时，默认回退到模板中的预期位置（兼容末尾追加列的旧模板）。
       // 合并导入启用 strictHeader：缺列就是空，绝不按位置读别的列。
-      const colNumber = useHeader ? (headerMap.get(key) ?? (options.strictHeader ? 0 : i + 1)) : i + 1;
+      const colNumber = useHeader ? (findCol(c) ?? (options.strictHeader ? 0 : i + 1)) : i + 1;
       const raw = colNumber > 0 ? row.getCell(colNumber).value : '';
       // 日期单元格直接取 YYYY-MM-DD，避免变成序列号
       const v = raw instanceof Date ? formatDate(raw) : raw == null ? '' : String(raw).trim();

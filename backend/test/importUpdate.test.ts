@@ -63,11 +63,15 @@ describe('更新导入：路由与权限', () => {
 });
 
 describe('更新导入：字段白名单', () => {
-  const allow = src.slice(src.indexOf('export const UPDATABLE_FIELDS'), src.indexOf('] as const;'));
+  // 白名单块到「只报差异、不写库的字段」注释为止（UPDATABLE_FIELDS 带显式类型，不再以 `] as const;` 收尾）
+  const allow = src.slice(src.indexOf('export const UPDATABLE_FIELDS'), src.indexOf('/** 只报差异、不写库的字段'));
 
-  it('只允许 6 个字段', () => {
+  it('只允许 9 个字段（含 V036 入伍/退伍时间与系统内身份类别）', () => {
     const fields = Array.from(allow.matchAll(/field: '([a-z_]+)'/g)).map((m) => m[1]);
-    expect(fields).toEqual(['phone', 'phone_backup', 'hukou_address', 'live_address', 'village', 'grid_id']);
+    expect(fields).toEqual([
+      'phone', 'phone_backup', 'hukou_address', 'live_address', 'village', 'grid_id',
+      'enlist_date', 'discharge_date', 'preferential_identity',
+    ]);
   });
 
   it('家庭编号 / 与户主关系 / 人员状态不在可更新白名单里', () => {

@@ -479,7 +479,7 @@ async function exportAudit() {
 async function loadDicts() {
   dictLoading.value = true;
   try {
-    const types = ['gender', 'person_status', 'relation', 'tag_object_type', 'import_status', 'disability_level', 'extreme_poverty_mode'];
+    const types = ['gender', 'person_status', 'relation', 'tag_object_type', 'import_status', 'disability_level', 'extreme_poverty_mode', 'preferential_identity'];
     const results = await Promise.all(types.map((t) => auditApi.dicts(t)));
     dicts.value = results.flatMap((r: any) => r.data);
   } finally {

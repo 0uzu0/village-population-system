@@ -140,6 +140,16 @@
         <el-table-column prop="gridName" label="网格" width="110">
           <template #default="{ row }">{{ row.gridName || '—' }}</template>
         </el-table-column>
+        <!-- 退役军人与优抚对象补充字段（V036）：入伍/退伍时间精确到月 -->
+        <el-table-column prop="enlistDate" label="入伍时间" width="90">
+          <template #default="{ row }">{{ row.enlistDate || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="dischargeDate" label="退伍时间" width="90">
+          <template #default="{ row }">{{ row.dischargeDate || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="preferentialIdentity" label="系统内身份类别" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ preferentialLabel(row.preferentialIdentity) || '—' }}</template>
+        </el-table-column>
         <!-- 个性化台账列（V008） -->
         <el-table-column prop="disabilityLevelShort" label="残疾等级" width="90">
           <template #default="{ row }">
@@ -187,6 +197,7 @@ import { toPersonDetail } from '@/utils/nav';
 // 因此这里只保留列表「残疾等级」列展示需要的 disabilityLevelShort
 import { disabilityLevelShort } from '@/utils/disability';
 import { genderLabel } from '@/utils/format';
+import { preferentialLabel } from '@/utils/preferential';
 import { useListUrlSync } from '@/composables/useListUrlSync';
 import TagPill from '@/components/TagPill.vue';
 

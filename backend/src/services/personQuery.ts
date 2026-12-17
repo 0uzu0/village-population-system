@@ -72,6 +72,10 @@ export function toPersonVO(row: any): any {
     subsidyAmount: row.subsidy_amount != null ? Number(row.subsidy_amount) : null,
     familyCondition: row.family_condition,
     healthAssessment: row.health_assessment,
+    // 退役军人与优抚对象补充字段（V036）：入伍/退伍时间 YYYY-MM，系统内身份类别
+    enlistDate: row.enlist_date ?? null,
+    dischargeDate: row.discharge_date ?? null,
+    preferentialIdentity: row.preferential_identity ?? null,
     // 残疾专项档案：只有 person_disability 有记录时才返回对象，
     // 列名与 person_disability 字段同名（无歧义，person 表无同名列）
     disability: row.disability_person_id

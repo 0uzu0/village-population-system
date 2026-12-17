@@ -221,18 +221,41 @@ router.post('/:id/confirm', requirePermission('excel:import'), idempotent('PENDI
   // 导入时记下的状态：迁出/死亡人员在补录身份证后仍然保持原状态，
   // 不能因为「确认入库」这一步就变回正常（否则他会重新出现在所有人口统计里）。
   const personStatus = p.person_status || 'NORMAL';
+  /**
+   * 人工新增（未填身份证转待核查）时，退役/优抚补充字段只存在 raw_data.form 里
+   * （import_pending 表没有这几列）。确认入库时从原始表单带回，
+   * 否则补录身份证后「入伍时间 / 退伍时间 / 系统内身份类别」会被静默丢掉。
+   */
+  let manualForm: any = null;
+  try {
+    const rawData = p.raw_data ? JSON.parse(p.raw_data) : null;
+    if (rawData?.source === 'MANUAL' && rawData.form) manualForm = rawData.form;
+  } catch {
+    manualForm = null;
+  }
+  const monthOf = (v: unknown): string | null =>
+    typeof v === 'string' && /^\d{4}-\d{2}$/.test(v) ? v : null;
+  const enlistDate = monthOf(manualForm?.enlistDate);
+  const dischargeDate = monthOf(manualForm?.dischargeDate);
+  const preferentialIdentity =
+    typeof manualForm?.preferentialIdentity === 'string' && manualForm.preferentialIdentity.trim()
+      ? manualForm.preferentialIdentity.trim().slice(0, 64)
+      : null;
 
   await withTransaction(async (conn) => {
     let r: any;
     try {
       r = await conn.query(
       `INSERT INTO person (person_no, name, gender, birth_date, id_card, phone, phone_backup,
-          hukou_address, live_address, village, grid_id, family_id, relation, status, data_source, created_by, updated_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          hukou_address, live_address, village, grid_id, family_id, relation, status,
+          enlist_date, discharge_date, preferential_identity, data_source, created_by, updated_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           personNo, p.name, gender, birthDate, idCard, p.phone || null, p.phone_backup || null,
           p.hukou_address || null, p.live_address || null, p.village || null,
-          gridId, familyId, relation, personStatus, 'PENDING_CONFIRM', req.user!.id, req.user!.id,
+          gridId, familyId, relation, personStatus,
+          enlistDate, dischargeDate, preferentialIdentity,
+          'PENDING_CONFIRM', req.user!.id, req.user!.id,
         ]
       );
     } catch (err: any) {

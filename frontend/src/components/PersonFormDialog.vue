@@ -236,6 +236,58 @@
           />
         </el-form>
       </el-tab-pane>
+
+      <el-tab-pane label="退役与优抚" name="veteran" lazy>
+        <el-form :model="form" label-width="110px">
+          <el-row :gutter="16">
+            <el-col :span="12">
+              <el-form-item label="入伍时间">
+                <el-date-picker
+                  v-model="form.enlistDate"
+                  type="month"
+                  value-format="YYYY-MM"
+                  format="YYYY-MM"
+                  placeholder="精确到月，如 1975-01"
+                  clearable
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="退伍时间">
+                <el-date-picker
+                  v-model="form.dischargeDate"
+                  type="month"
+                  value-format="YYYY-MM"
+                  format="YYYY-MM"
+                  placeholder="不得早于入伍时间"
+                  clearable
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="系统内身份类别">
+                <el-select
+                  v-model="form.preferentialIdentity"
+                  clearable
+                  filterable
+                  placeholder="优抚对象填写"
+                  style="width: 100%"
+                >
+                  <el-option v-for="o in preferentialOptions" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="退役军人填写入伍时间与退伍时间（精确到月，YYYY-MM）；优抚对象选择「系统内身份类别」。非退役军人/优抚对象可全部留空。"
+          />
+        </el-form>
+      </el-tab-pane>
     </el-tabs>
     <template #footer>
       <div class="dialog-footer">
@@ -254,9 +306,10 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { personApi, qualityApi, tagApi } from '@/api';
+import { auditApi, personApi, qualityApi, tagApi } from '@/api';
 import { RELATION_OPTIONS } from '@/utils/format';
 import { DISABILITY_LEVELS, DISABILITY_TYPES } from '@/utils/disability';
+import { PREFERENTIAL_OPTIONS } from '@/utils/preferential';
 import { birthFromIdCard, genderFromIdCard, isValidIdCard, isValidPhone } from '@/utils/idcard';
 
 /**
@@ -287,6 +340,12 @@ const formTab = ref('basic');
 const grids = ref<any[]>([]);
 const families = ref<any[]>([]);
 const commonTags = ref<any[]>([]);
+
+/**
+ * 优抚对象「系统内身份类别」选项：优先取系统字典 preferential_identity（可在系统设置里维护），
+ * 字典接口失败或为空时退回内置清单，保证表单始终可填。
+ */
+const preferentialOptions = ref<{ label: string; value: string }[]>([...PREFERENTIAL_OPTIONS]);
 /** 选项只拉一次：网格/家庭/标签在会话内变化极少，反复拉会让每次开弹窗都等一轮网络 */
 let optionsLoaded = false;
 
@@ -314,6 +373,10 @@ const emptyForm = () => ({
   subsidyAmount: undefined as number | undefined,
   familyCondition: '',
   healthAssessment: '',
+  // 退役军人与优抚对象（V036）：入伍/退伍时间精确到月 YYYY-MM，身份类别取字典码
+  enlistDate: '',
+  dischargeDate: '',
+  preferentialIdentity: '',
   // 残疾档案（V008）：全部为空表示非残疾人，保存时后端会清除档案
   disabilityType: '',
   disabilityLevel: '',
@@ -420,6 +483,14 @@ async function loadOptions() {
   grids.value = opts.data.grids;
   families.value = opts.data.families;
   commonTags.value = tags.data.list;
+  // 字典加载失败不阻断表单：保留内置清单
+  auditApi
+    .dicts('preferential_identity')
+    .then((r: any) => {
+      const list = (r?.data || []).map((d: any) => ({ label: d.dict_label, value: d.dict_value }));
+      if (list.length) preferentialOptions.value = list;
+    })
+    .catch(() => {});
   optionsLoaded = true;
 }
 
@@ -462,6 +533,9 @@ async function onOpen() {
       subsidyAmount: p.subsidyAmount ?? undefined,
       familyCondition: p.familyCondition || '',
       healthAssessment: p.healthAssessment || '',
+      enlistDate: p.enlistDate || '',
+      dischargeDate: p.dischargeDate || '',
+      preferentialIdentity: p.preferentialIdentity || '',
       disabilityType: p.disability?.type || '',
       disabilityLevel: p.disability?.level || '',
       disabilityCard: p.disability?.card || '',
@@ -516,6 +590,13 @@ function validateForm(): string | null {
     // 日期都是 YYYY-MM-DD 定长串，直接比字符串就是比日期
     if (birthDate > today) return '出生日期不能晚于今天';
   }
+
+  // 入伍/退伍时间都是 YYYY-MM 定长串，直接比字符串即比年月
+  const enlist = String(form.enlistDate || '').trim();
+  const discharge = String(form.dischargeDate || '').trim();
+  if (enlist && !/^\d{4}-\d{2}$/.test(enlist)) return '入伍时间格式应为 YYYY-MM';
+  if (discharge && !/^\d{4}-\d{2}$/.test(discharge)) return '退伍时间格式应为 YYYY-MM';
+  if (enlist && discharge && enlist > discharge) return '退伍时间不能早于入伍时间';
 
   return null;
 }
@@ -583,6 +664,9 @@ async function saveForm() {
     const payload = {
       ...form,
       subsidyAmount: form.subsidyAmount ?? null,
+      enlistDate: form.enlistDate || null,
+      dischargeDate: form.dischargeDate || null,
+      preferentialIdentity: form.preferentialIdentity || null,
       disability: {
         disabilityType: form.disabilityType || null,
         disabilityLevel: form.disabilityLevel || null,

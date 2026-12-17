@@ -29,6 +29,9 @@ const personFields: ParamDef[] = [
   { key: 'subsidyAmount', type: 'number', desc: '当前应发金额（元/月）', min: 0, max: 999999.99 },
   { key: 'familyCondition', type: 'string', desc: '家庭情况描述' },
   { key: 'healthAssessment', type: 'string', desc: '身体评估结果' },
+  { key: 'enlistDate', type: 'string', desc: '入伍时间 YYYY-MM（精确到月），退役军人填写' },
+  { key: 'dischargeDate', type: 'string', desc: '退伍时间 YYYY-MM（精确到月）；不得早于入伍时间' },
+  { key: 'preferentialIdentity', type: 'string', desc: '系统内身份类别（优抚对象），取字典 preferential_identity 的码，如 DISABLED / MARTYR_FAMILY / DEMOBILIZED' },
   { key: 'tagIds', type: 'string', desc: '标签 id，逗号分隔，如 "3,7"。语义是**全量覆盖**：传了就以此为准，传空串清空；不传则不动标签' },
   { key: 'disability', type: 'object', desc: '残疾专项档案对象：{ disabilityType, disabilityLevel(LEVEL_1~LEVEL_4), disabilityCard, guardianName, guardianPhone, remark }' },
   { key: 'changeReason', type: 'string', desc: '变更原因（写入变更留痕）' },
@@ -89,7 +92,7 @@ export const personTools: ToolDef[] = [
   {
     name: 'person_get',
     title: '人员详情',
-    description: '按 id 取单个人员完整档案：基本信息、户籍与居住地址、标签、残疾档案、重点人群台账字段、变更历史。',
+    description: '按 id 取单个人员完整档案：基本信息、户籍与居住地址、标签、残疾档案、重点人群台账字段（含退役军人的入伍/退伍时间、优抚对象的系统内身份类别）、变更历史。',
     domain: 'person',
     scope: 'read',
     permission: 'person:view',

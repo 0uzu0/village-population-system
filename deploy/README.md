@@ -70,7 +70,7 @@ deploy/
 | 变量 | 默认 / 示例 | 说明 |
 |------|-------------|------|
 | `APP_IMAGE` | `ghcr.io/0uzu0/village-population-system` | 可选；覆盖镜像仓库地址时填 |
-| `VERSION` | 如 `2.9.1` | 镜像标签（不是 git 标签 `v2.9.1`）；生产固定为具体版本，不要长期用 `latest` |
+| `VERSION` | 如 `2.10.0` | 镜像标签（不是 git 标签 `v2.10.0`）；生产固定为具体版本，不要长期用 `latest` |
 | `HTTP_PORT` | `80` | 宿主机对外端口，映射到容器 8080 |
 | `DATA_DIR_HOST` | `./data` | 宿主机数据目录，挂到 `/app/data`，存放 `village.db` |
 | `UPLOAD_DIR_HOST` | `./uploads` | 宿主机上传目录，挂到 `/app/uploads`；升级时指向原附件目录就不会丢附件 |
@@ -203,7 +203,7 @@ docker compose ps
   无需手动建库、导 SQL 或准备 MySQL。
 - **持久化**：数据库在宿主机 `DATA_DIR_HOST`（默认 `./data/village.db`）；**附件在 `UPLOAD_DIR_HOST`**
   （默认 `./uploads`）。升级镜像**不会**清空这两处。
-- **镜像版本**：生产环境请在 `.env` 中将 `VERSION` 固定为具体版本号（如 `2.9.1`），不要长期使用 `latest`。
+- **镜像版本**：生产环境请在 `.env` 中将 `VERSION` 固定为具体版本号（如 `2.10.0`），不要长期使用 `latest`。
 - **备份**：`scripts/backup.sh` 会同时备份 **SQLite 数据库与附件**，两份必须成对保存、成对恢复
   （附件的归属关系在数据库里，缺一份都会导致照片找不到主人或彻底丢失）。
   请把 `backups/` 同步到独立存储（另一台机器 / NAS / 移动硬盘）。
@@ -296,12 +296,14 @@ find uploads -name '2026-10-16-*' -exec cp {} ~/照片存档/ \;
 ### 同一部署结构内（2.9.x → 2.9.y，单容器 ↔ 单容器）
 
 > 2.9.0 → 2.9.1 是普通小版本：V035 只给更新导入批次/快照表加两列（自动迁移），无需重跑 MySQL 迁移；已完成 2.9.0 迁移的站点直接升级即可。
+>
+> 2.9.1 → 2.10.0 是普通小版本：V036 只给 `person` 加三列（入伍时间/退伍时间/系统内身份类别，均可空）并写入字典 9 项（自动迁移），不改历史数据，回滚 2.9.x 兼容；已完成 2.9.0 迁移的站点直接升级即可。
 
 ```bash
 cd deploy
-sed -i 's/^VERSION=.*/VERSION=2.9.1/' .env   # 目标版本写在 .env（不要带 v）
+sed -i 's/^VERSION=.*/VERSION=2.10.0/' .env   # 目标版本写在 .env（不要带 v）
 ./scripts/update.sh                          # 读 .env 的 VERSION：预检 → 自动备份 → 记录旧版本 → 拉镜像 → 重建 → 等 healthy/健康检查
-# 等价写法：./scripts/update.sh 2.9.1          # 直接传目标版本；脚本会把 .env 的 VERSION 改为该版本
+# 等价写法：./scripts/update.sh 2.10.0         # 直接传目标版本；脚本会把 .env 的 VERSION 改为该版本
 ./scripts/healthcheck.sh
 ```
 
@@ -319,7 +321,7 @@ sed -i 's/^VERSION=.*/VERSION=2.9.1/' .env   # 目标版本写在 .env（不要�
 ```bash
 ./scripts/backup.sh                          # 首次部署可跳过（尚无数据库）
 sudo chown -R 1000:1000 data uploads backups # bind 目录若由 Docker 自动创建，属主是 root
-sed -i 's/^VERSION=.*/VERSION=2.9.1/' .env
+sed -i 's/^VERSION=.*/VERSION=2.10.0/' .env
 docker compose pull
 docker compose up -d --force-recreate
 ./scripts/healthcheck.sh

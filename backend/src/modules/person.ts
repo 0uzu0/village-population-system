@@ -254,6 +254,20 @@ status: z.enum(PERSON_STATUSES).optional(),
   subsidyAmount: z.coerce.number().min(0, '发放金额不能为负').max(999999.99, '发放金额过大').nullable().optional(),
   familyCondition: z.string().max(1000).nullable().optional(),
   healthAssessment: z.string().max(1000).nullable().optional(),
+  /**
+   * 退役军人补充：入伍时间 / 退伍时间，按填表说明精确到月（YYYY-MM）。
+   * 空串按「未填」处理（表单留空时提交 ''）。
+   */
+  enlistDate: z.preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().regex(/^\d{4}-\d{2}$/, '入伍时间格式应为 YYYY-MM').nullable().optional()
+  ),
+  dischargeDate: z.preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().regex(/^\d{4}-\d{2}$/, '退伍时间格式应为 YYYY-MM').nullable().optional()
+  ),
+  /** 优抚对象补充：系统内身份类别（优抚系统里的身份分类，如伤残人员、三属、参战参试人员） */
+  preferentialIdentity: z.string().max(64).nullable().optional(),
     /** 残疾专项档案（person_disability，与人员一对一） */
   disability: z.object({
     disabilityType: z.string().max(64).nullable().optional(),
@@ -287,6 +301,7 @@ status: z.enum(PERSON_STATUSES).optional(),
 /** 新增人员 */
 router.post('/', requirePermission('person:create'), idempotent('CREATE_PERSON'), async (req: Request, res: Response) => {
   const body = personSchema.parse(req.body);
+  assertVeteranDates(body.enlistDate, body.dischargeDate);
   const identity = prepareIdentity({ idCard: body.idCard || undefined, phone: body.phone || undefined, phoneBackup: body.phoneBackup || undefined });
 
   if (identity.id_card) {
@@ -348,8 +363,9 @@ router.post('/', requirePermission('person:create'), idempotent('CREATE_PERSON')
         [r] = (await conn.query(
           `INSERT INTO person (person_no, name, name_pinyin, former_name, gender, birth_date, id_card, phone, phone_backup,
           hukou_address, live_address, bank_account, subsidy_amount, village, grid_id, family_id, relation,
-          status, remark, family_condition, health_assessment, data_source, change_reason, created_by, updated_by)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          status, remark, family_condition, health_assessment, enlist_date, discharge_date, preferential_identity,
+          data_source, change_reason, created_by, updated_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         personNo, body.name, toPinyinInitials(body.name), body.formerName || null, body.gender || identity.gender || 'MALE',
         // 出生日期以身份证为准（年龄口径），无身份证时才用表单填写的值
@@ -360,6 +376,7 @@ router.post('/', requirePermission('person:create'), idempotent('CREATE_PERSON')
         body.gridId || null, body.familyId || null, body.relation || null,
         body.status || 'NORMAL', body.remark || null,
         body.familyCondition || null, body.healthAssessment || null,
+        body.enlistDate || null, body.dischargeDate || null, body.preferentialIdentity || null,
         'MANUAL', body.changeReason || null,
         req.user!.id, req.user!.id,
         ]
@@ -447,9 +464,25 @@ const EDIT_FIELDS: Array<{ key: string; col: string; label: string }> = [
   { key: 'healthAssessment', col: 'health_assessment', label: '健康评估' },
   { key: 'birthDate', col: 'birth_date', label: '出生日期' },
   { key: 'subsidyAmount', col: 'subsidy_amount', label: '发放金额' },
+  { key: 'enlistDate', col: 'enlist_date', label: '入伍时间' },
+  { key: 'dischargeDate', col: 'discharge_date', label: '退伍时间' },
+  { key: 'preferentialIdentity', col: 'preferential_identity', label: '系统内身份类别' },
 ];
 
 const normVal = (v: any) => (v === '' || v === undefined ? null : v === null ? null : String(v));
+
+/**
+ * 入伍时间不得晚于退伍时间。
+ *
+ * 不写成 personSchema.superRefine：编辑接口把 personSchema 包了一层 .partial() 复用，
+ * 而 ZodEffects 没有 partial；况且编辑时可能只提交其中一个字段，
+ * 需要与库里已有的另一个值合并后再比较。
+ */
+function assertVeteranDates(enlist: string | null | undefined, discharge: string | null | undefined): void {
+  if (enlist && discharge && enlist > discharge) {
+    throw new AppError('退伍时间不能早于入伍时间', 400, 'INVALID_VETERAN_DATES');
+  }
+}
 
 /** DATE 列（mysql2 返回本地时区 Date）格式化成 YYYY-MM-DD 再比较，避免时区偏移差一天 */
 const fmtDateVal = (v: any): string | null => {
@@ -521,6 +554,10 @@ router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON')
   if (!existing) throw new AppError('人员不存在', 404, 'NOT_FOUND');
 
   const body = personSchema.partial().parse(req.body);
+  assertVeteranDates(
+    body.enlistDate !== undefined ? body.enlistDate : existing.enlist_date,
+    body.dischargeDate !== undefined ? body.dischargeDate : existing.discharge_date,
+  );
 
   /**
    * 乐观锁前置检查（V022）：版本对不上说明打开表单之后有人改过这行，
@@ -564,6 +601,7 @@ router.put('/:id', requirePermission('person:edit'), idempotent('UPDATE_PERSON')
     hukouAddress: 'hukou_address', liveAddress: 'live_address', village: 'village',
     gridId: 'grid_id', familyId: 'family_id', relation: 'relation', remark: 'remark', changeReason: 'change_reason',
     bankAccount: 'bank_account', familyCondition: 'family_condition', healthAssessment: 'health_assessment',
+    enlistDate: 'enlist_date', dischargeDate: 'discharge_date', preferentialIdentity: 'preferential_identity',
   };
   for (const [key, col] of Object.entries(fieldMap)) {
     if ((body as any)[key] !== undefined) {
