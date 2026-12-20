@@ -137,7 +137,7 @@
         <el-table :data="detail.members" size="small">
           <el-table-column prop="person.name" label="姓名" width="90">
             <template #default="{ row }">
-              <el-link type="primary" :underline="false" @click="openPerson(row.person.id)">{{ row.person.name }}</el-link>
+              <el-link type="primary" underline="never" @click="openPerson(row.person.id)">{{ row.person.name }}</el-link>
             </template>
           </el-table-column>
           <el-table-column prop="relation" label="与户主关系" width="100">
@@ -166,7 +166,7 @@
           <el-table :data="detail.formerMembers" size="small" class="former-table">
             <el-table-column prop="person.name" label="姓名" width="90">
               <template #default="{ row }">
-                <el-link type="primary" :underline="false" @click="openPerson(row.person.id)">{{ row.person.name }}</el-link>
+                <el-link type="primary" underline="never" @click="openPerson(row.person.id)">{{ row.person.name }}</el-link>
               </template>
             </el-table-column>
             <el-table-column prop="relation" label="与户主关系" width="100">

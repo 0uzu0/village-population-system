@@ -55,7 +55,7 @@
         <div class="card-title">家庭与居住信息</div>
         <el-descriptions :column="3" border>
           <el-descriptions-item label="所属家庭">
-            <el-link v-if="person?.familyId" type="primary" :underline="false" @click="openFamily">
+            <el-link v-if="person?.familyId" type="primary" underline="never" @click="openFamily">
               {{ person.familyName || '查看家庭' }}
             </el-link>
             <span v-else>—</span>

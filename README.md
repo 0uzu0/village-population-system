@@ -161,7 +161,7 @@ cp .env.example .env        # 至少改 JWT_SECRET、ADMIN_INIT_PASSWORD，按�
 > `update.sh` 会自动 `mkdir` + `chown -R 1000:1000`；手动启动请先执行：
 > `mkdir -p data uploads backups && sudo chown -R 1000:1000 data uploads backups`。
 
-> **升级**：先改 `.env` 里的 `VERSION`（如 `2.10.0`），再运行 `./scripts/update.sh`（也可直接 `./scripts/update.sh 2.10.0`）。
+> **升级**：先改 `.env` 里的 `VERSION`（如 `2.10.1`），再运行 `./scripts/update.sh`（也可直接 `./scripts/update.sh 2.10.1`）。
 > 脚本会预检配置，已有库时自动备份，已有容器时把当前版本记到 `deploy/.previous-version`，再拉取新镜像并重建 → 等待健康检查；
 > 失败按 `.previous-version` 自动回滚并报错。手动执行 `docker compose up -d` 时**必须带 `--force-recreate`**：
 > `up -d` 只按镜像 tag 名判断要不要重建，同 tag 重发或 `VERSION=latest` 时它会认为「无需变更」，
@@ -170,7 +170,7 @@ cp .env.example .env        # 至少改 JWT_SECRET、ADMIN_INIT_PASSWORD，按�
 > **从 2.8.x（三容器 + MySQL）升级到 2.9.0** 是架构升级，不能只换镜像：
 > 需先用 `./scripts/migrate-mysql-to-sqlite.sh` 把旧 MySQL 数据导入新 SQLite，并保留旧栈 compose 文件与
 > MySQL 卷以便回滚。完整步骤见 [docs/更新与回滚说明.md](docs/更新与回滚说明.md) 的 v2.9.0 一节。
-> **已经完成迁移的站点可跳过这段**，后续按普通小版本升级即可（如 2.9.1 → 2.10.0 只需备份 → `update.sh`）。
+> **已经完成迁移的站点可跳过这段**，后续按普通小版本升级即可（如 2.10.0 → 2.10.1 只需备份 → `update.sh`）。
 
 ### 运维脚本
 

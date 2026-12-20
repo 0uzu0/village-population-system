@@ -121,6 +121,8 @@ export function createApp(): Express {
         },
       })
     );
+    // 浏览器默认探测 /favicon.ico：没有该文件时跳转到 SVG 图标，避免控制台 404
+    app.get('/favicon.ico', (_req, res) => res.redirect(301, '/favicon.svg'));
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) return next();
       // 带扩展名的路径（缺失的 js/css/图片）不要回退成 HTML
