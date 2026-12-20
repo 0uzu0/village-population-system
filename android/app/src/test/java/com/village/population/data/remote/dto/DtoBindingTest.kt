@@ -1,6 +1,9 @@
 package com.village.population.data.remote.dto
 
 import com.village.population.data.remote.AppJson
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -195,5 +198,55 @@ class DtoBindingTest {
         assertEquals("艾园村", p.village)
         assertEquals("B20261001", p.batchNo)
         assertEquals("2026-10-01 09:00:00", p.createdAt)
+    }
+
+    /**
+     * GET /api/persons/:id —— 人员相关接口走 `toPersonVO()` 是驼峰；
+     * v2.10.0 的退役与优抚三字段同样驼峰，后端字段名写错不会报错，只能靠这里钉住。
+     */
+    @Test
+    fun `人员详情的退役与优抚字段按驼峰绑定`() {
+        val json = """
+            {
+              "id": 7, "personNo": "P0007", "name": "张三", "gender": "MALE",
+              "status": "NORMAL", "enlistDate": "1975-01", "dischargeDate": "1978-03",
+              "preferentialIdentity": "DISABLED"
+            }
+        """.trimIndent()
+
+        val p = AppJson.decodeFromString<PersonDto>(json)
+
+        assertEquals(7, p.id)
+        assertEquals("1975-01", p.enlistDate)
+        assertEquals("1978-03", p.dischargeDate)
+        assertEquals("DISABLED", p.preferentialIdentity)
+    }
+
+    /**
+     * 新增/编辑请求：三字段的「清空」靠空串发出（null 会被 explicitNulls=false 省掉，
+     * 后端按「本次不改」处理）；没填的新增则不应出现这三个键。
+     */
+    @Test
+    fun `退役与优抚请求字段空串照发_null 不发`() {
+        val cleared = AppJson.encodeToString(
+            PersonCreateRequest.serializer(),
+            PersonCreateRequest(
+                name = "张三", enlistDate = "", dischargeDate = "", preferentialIdentity = "",
+            ),
+        )
+        val clearedObj = Json.parseToJsonElement(cleared).jsonObject
+        assertTrue("enlistDate 空串必须出现在请求体里", clearedObj.containsKey("enlistDate"))
+        assertEquals("", clearedObj["enlistDate"]?.jsonPrimitive?.content)
+        assertEquals("", clearedObj["dischargeDate"]?.jsonPrimitive?.content)
+        assertEquals("", clearedObj["preferentialIdentity"]?.jsonPrimitive?.content)
+
+        val untouched = AppJson.encodeToString(
+            PersonCreateRequest.serializer(),
+            PersonCreateRequest(name = "张三"),
+        )
+        val untouchedObj = Json.parseToJsonElement(untouched).jsonObject
+        assertTrue("null 不应序列化（后端视为本次不改）", !untouchedObj.containsKey("enlistDate"))
+        assertTrue(!untouchedObj.containsKey("dischargeDate"))
+        assertTrue(!untouchedObj.containsKey("preferentialIdentity"))
     }
 }

@@ -36,6 +36,12 @@ data class PersonDto(
     val statusDate: String? = null,
     val remark: String? = null,
 
+    // 退役与优抚补充（v2.10.0）：入伍/退伍时间精确到月（YYYY-MM），
+    // 系统内身份类别存的是字典码（preferential_identity），展示时用 PersonText.preferential 翻中文
+    val enlistDate: String? = null,
+    val dischargeDate: String? = null,
+    val preferentialIdentity: String? = null,
+
     // 重点人群服务台账
     val bankAccount: String? = null,
     val subsidyAmount: Double? = null,
@@ -127,6 +133,14 @@ data class PersonCreateRequest(
     val familyId: Int? = null,
     val relation: String? = null,
     val remark: String? = null,
+    /**
+     * 退役与优抚补充（v2.10.0）：入伍/退伍时间精确到月（YYYY-MM）。
+     * 与其它文本字段同一套「清空」语义：传 `""` 后端落成 NULL；null 不序列化＝本次不改。
+     */
+    val enlistDate: String? = null,
+    val dischargeDate: String? = null,
+    /** 系统内身份类别：字典 preferential_identity 的码；传 `""` 表示清空 */
+    val preferentialIdentity: String? = null,
     /**
      * 建档/编辑时一并维护的标签 id 列表。
      *

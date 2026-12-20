@@ -100,6 +100,10 @@ data class PersonEditUiState(
     val liveAddress: String = "",
     val relation: String = "",
     val remark: String = "",
+    /** 退役与优抚（v2.10.0）：入伍/退伍时间 yyyy-MM；系统内身份类别存字典码 */
+    val enlistDate: String = "",
+    val dischargeDate: String = "",
+    val preferentialIdentity: String = "",
     val idCardHint: String? = null,
     /** 读取档案时拿到的版本号，保存时原样带回（乐观锁） */
     val rowVersion: Int = 0,
@@ -167,6 +171,9 @@ class PersonEditViewModel(
                         liveAddress = p.liveAddress.orEmpty(),
                         relation = p.relation.orEmpty(),
                         remark = p.remark.orEmpty(),
+                        enlistDate = p.enlistDate.orEmpty(),
+                        dischargeDate = p.dischargeDate.orEmpty(),
+                        preferentialIdentity = p.preferentialIdentity.orEmpty(),
                         // 编辑期间的并发保护：保存时带回这个版本号，
                         // 有人先改过就会 409 而不是被静默覆盖
                         rowVersion = p.rowVersion,
@@ -245,6 +252,10 @@ class PersonEditViewModel(
             liveAddress = s.liveAddress.trim(),
             relation = s.relation,
             remark = s.remark.trim(),
+            // 退役与优抚（v2.10.0）：与其它文本字段同一套清空语义——传 "" 后端落成 NULL
+            enlistDate = s.enlistDate.trim(),
+            dischargeDate = s.dischargeDate.trim(),
+            preferentialIdentity = s.preferentialIdentity.trim(),
             // 全量覆盖语义：把多选框里的值原样提交。
             // 编辑时 tagIds 已回填，用户没改动也会原样发回，不会被清空
             tagIds = s.tagIds,
@@ -282,6 +293,11 @@ class PersonEditViewModel(
         FormRules.lengthError("现居住地址", s.liveAddress, FormRules.ADDRESS_MAX)?.let { return it }
         FormRules.lengthError("所属村庄", s.village.orEmpty(), FormRules.VILLAGE_MAX)?.let { return it }
         FormRules.lengthError("备注", s.remark, FormRules.REMARK_MAX)?.let { return it }
+        // 退役与优抚（v2.10.0）：格式与先后顺序都按后端口径先拦一遍
+        FormRules.monthError("入伍时间", s.enlistDate)?.let { return it }
+        FormRules.monthError("退伍时间", s.dischargeDate)?.let { return it }
+        FormRules.veteranOrderError(s.enlistDate, s.dischargeDate)?.let { return it }
+        FormRules.lengthError("系统内身份类别", s.preferentialIdentity, FormRules.PREFERENTIAL_MAX)?.let { return it }
         return null
     }
 }
@@ -524,6 +540,38 @@ fun PersonEditScreen(personId: Int, onDone: () -> Unit) {
                     options = PersonText.RELATIONS.map { PickerOption(it.first, it.second) },
                     onSelect = { option -> vm.onField { it.copy(relation = option?.value ?: "") } },
                     placeholder = "请选择",
+                    allowClear = true,
+                )
+            }
+
+            // 退役与优抚（v2.10.0）：PC 端「退役与优抚」页签的移动端对应。
+            // 三项都可空——非退役军人/非优抚对象保持留空即可；填写时间按 yyyy-MM。
+            SectionCard(title = "退役与优抚") {
+                FormField(
+                    label = "入伍时间",
+                    value = state.enlistDate,
+                    onValueChange = { v -> vm.onField { it.copy(enlistDate = v, error = null) } },
+                    placeholder = "yyyy-MM，如 1975-01",
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Next,
+                )
+                Spacer(Modifier.height(10.dp))
+                FormField(
+                    label = "退伍时间",
+                    value = state.dischargeDate,
+                    onValueChange = { v -> vm.onField { it.copy(dischargeDate = v, error = null) } },
+                    placeholder = "yyyy-MM，如 1978-03",
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Next,
+                )
+                Spacer(Modifier.height(10.dp))
+                // 选项与 PC 端 PREFERENTIAL_OPTIONS、迁移 V036 的字典一致（见 PersonText）
+                PickerField(
+                    label = "系统内身份类别",
+                    value = PersonText.preferential(state.preferentialIdentity),
+                    options = PersonText.PREFERENTIAL_IDENTITIES.map { PickerOption(it.first, it.second) },
+                    onSelect = { option -> vm.onField { it.copy(preferentialIdentity = option?.value ?: "") } },
+                    placeholder = "请选择（优抚对象才填）",
                     allowClear = true,
                 )
             }

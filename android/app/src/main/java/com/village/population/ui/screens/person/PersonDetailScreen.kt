@@ -600,6 +600,24 @@ fun PersonDetailScreen(
                     )
                 }
 
+                // 退役与优抚（v2.10.0）：入伍/退伍时间与系统内身份类别。
+                // 只在三项里至少有一项有值时才出卡——跟残疾档案、备注同一原则：
+                // 整张卡都是「未登记」等于用三行告诉看的人「这里没有信息」。
+                // 有值的项直接看得到，缺的项显示「未登记」，一眼知道还差哪项没录。
+                val hasVeteranInfo = !person.enlistDate.isNullOrBlank() ||
+                    !person.dischargeDate.isNullOrBlank() ||
+                    !person.preferentialIdentity.isNullOrBlank()
+                if (hasVeteranInfo) {
+                    SectionCard(title = "退役与优抚") {
+                        InfoRows(
+                            InfoEntry("入伍时间", PersonText.month(person.enlistDate)),
+                            InfoEntry("退伍时间", PersonText.month(person.dischargeDate)),
+                            InfoEntry("系统内身份类别", PersonText.preferential(person.preferentialIdentity)),
+                            dense = true
+                        )
+                    }
+                }
+
                 SectionCard(title = "户籍与居住") {
                     InfoRows(
                         InfoEntry("所属村庄", person.village),

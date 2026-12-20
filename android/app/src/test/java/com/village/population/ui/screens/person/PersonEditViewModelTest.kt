@@ -76,6 +76,7 @@ class PersonEditViewModelTest {
           "village":"某村","gridId":1,"gridName":"一网格",
           "familyId":3,"familyName":"F0003","relation":"户主",
           "status":"NORMAL","statusDate":"2026-01-01","remark":"行动不便",
+          "enlistDate":"1975-01","dischargeDate":"1978-03","preferentialIdentity":"DISABLED",
           "bankAccount":"6222021234567890123","subsidyAmount":300,"familyCondition":"独居",
           "healthAssessment":"一般","dataSource":"Excel导入","updatedAt":"2026-10-01 08:00:00",
           "disability":{"type":"肢体残疾","level":"LEVEL_2","levelLabel":"二级",
@@ -228,6 +229,10 @@ class PersonEditViewModelTest {
         assertEquals("三组 12 号", s.liveAddress)
         assertEquals("户主", s.relation)
         assertEquals("行动不便", s.remark)
+        // v2.10.0 退役与优抚：回填缺失会在保存时把原值清掉（文本字段按空串清空）
+        assertEquals("1975-01", s.enlistDate)
+        assertEquals("1978-03", s.dischargeDate)
+        assertEquals("DISABLED", s.preferentialIdentity)
         assertEquals(1, s.villages.size)
         // 标签：选项要拉全，已挂的标签要回填。
         // 「回填」这条尤其关键——tagIds 是**全量覆盖**语义，忘了回填的话
@@ -335,6 +340,69 @@ class PersonEditViewModelTest {
         assertEquals("320102195503081232", body["idCard"]?.jsonPrimitive?.content)
         // 编辑必须带乐观锁版本号（详情样本里没有该字段，故为默认 0）
         assertTrue("编辑要带 rowVersion", body.containsKey("rowVersion"))
+    }
+
+    @Test
+    fun `退役与优抚字段随编辑提交_清空时发空串`() {
+        capturedBodies.clear()
+        respondWith(PATH_VILLAGES to okVillages, PATH_PERSON to personDetail(), PATH_TAGS to okTags)
+
+        val vm = PersonEditViewModel(personRepo, metaRepo, 7)
+        vm.init()
+        awaitUntil { vm.state.value.loaded }
+
+        // 用户清空了入伍时间与身份类别，只改了退伍时间
+        vm.onField { it.copy(enlistDate = "", dischargeDate = "1980-05", preferentialIdentity = "") }
+
+        var result: SubmitResult? = null
+        vm.save { result = it }
+        awaitUntil { result != null }
+
+        assertTrue("应当是已入库而不是转待核查", result is SubmitResult.Sent)
+        val body = Json.parseToJsonElement(capturedBodies.last()).jsonObject
+        assertTrue("enlistDate 必须出现在请求体里（省略 = 当成没改）", body.containsKey("enlistDate"))
+        assertEquals("", body["enlistDate"]?.jsonPrimitive?.content)
+        assertEquals("1980-05", body["dischargeDate"]?.jsonPrimitive?.content)
+        assertTrue("preferentialIdentity 同理", body.containsKey("preferentialIdentity"))
+        assertEquals("", body["preferentialIdentity"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `退伍时间早于入伍时间时本地拦下_不发写请求`() {
+        capturedBodies.clear()
+        respondWith(PATH_VILLAGES to okVillages, PATH_PERSON to personDetail(), PATH_TAGS to okTags)
+
+        val vm = PersonEditViewModel(personRepo, metaRepo, 7)
+        vm.init()
+        awaitUntil { vm.state.value.loaded }
+        val before = server.requestCount
+
+        vm.onField { it.copy(enlistDate = "1978-03", dischargeDate = "1975-01") }
+
+        var called = false
+        vm.save { called = true }
+        assertTrue("校验失败不应提交", !called)
+        assertEquals("退伍时间不能早于入伍时间", vm.state.value.error)
+        assertEquals("不应发出写请求", before, server.requestCount)
+    }
+
+    @Test
+    fun `入伍时间格式不对时本地拦下`() {
+        capturedBodies.clear()
+        respondWith(PATH_VILLAGES to okVillages, PATH_PERSON to personDetail(), PATH_TAGS to okTags)
+
+        val vm = PersonEditViewModel(personRepo, metaRepo, 7)
+        vm.init()
+        awaitUntil { vm.state.value.loaded }
+        val before = server.requestCount
+
+        vm.onField { it.copy(enlistDate = "1975年01月") }
+
+        var called = false
+        vm.save { called = true }
+        assertTrue("校验失败不应提交", !called)
+        assertTrue(vm.state.value.error?.contains("入伍时间") == true)
+        assertEquals("不应发出写请求", before, server.requestCount)
     }
 
     /**

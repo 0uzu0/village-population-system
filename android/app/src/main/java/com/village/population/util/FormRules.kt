@@ -33,10 +33,16 @@ object FormRules {
     /** person.phone / phone_backup: VARCHAR(20) */
     const val PHONE_MAX = 20
 
+    /** personSchema.preferentialIdentity: max(64) */
+    const val PREFERENTIAL_MAX = 64
+
     /** import_pending.grid_no / family_no: VARCHAR(64) */
     const val CODE_MAX = 64
 
     private val DATE_RE = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+    /** personSchema.enlistDate / dischargeDate: /^\d{4}-\d{2}$/ */
+    private val MONTH_RE = Regex("^\\d{4}-\\d{2}$")
 
     /** 超长就返回提示语，否则 null */
     fun lengthError(label: String, value: String, max: Int): String? =
@@ -56,6 +62,26 @@ object FormRules {
         val days = daysInMonth(y, m)
         if (d !in 1..days) return "${label}日期不正确"
         return null
+    }
+
+    /**
+     * 入伍 / 退伍时间（v2.10.0）：允许为空，填了必须 yyyy-MM（后端 regex 同款）。
+     * 后端只校验格式，这里顺手把 13 月这类格式对但不存在的月份拦下。
+     */
+    fun monthError(label: String, value: String): String? {
+        val v = value.trim()
+        if (v.isEmpty()) return null
+        if (!MONTH_RE.matches(v)) return "${label}格式应为 yyyy-MM（如 1975-01）"
+        if (v.substring(5, 7).toInt() !in 1..12) return "${label}月份不正确"
+        return null
+    }
+
+    /** 与后端 assertVeteranDates 同口径：退伍时间不得早于入伍时间 */
+    fun veteranOrderError(enlist: String, discharge: String): String? {
+        val e = enlist.trim()
+        val d = discharge.trim()
+        if (e.isEmpty() || d.isEmpty()) return null
+        return if (e > d) "退伍时间不能早于入伍时间" else null
     }
 
     /**

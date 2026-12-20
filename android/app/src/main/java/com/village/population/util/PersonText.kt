@@ -32,6 +32,48 @@ object PersonText {
 
     private val RELATION_MAP: Map<String, String> = RELATIONS.toMap()
 
+    /**
+     * 优抚对象「系统内身份类别」（V036）的编码 → 中文，顺序即选择项顺序。
+     *
+     * 必须与 PC 端 `frontend/src/utils/preferential.ts` 的 PREFERENTIAL_OPTIONS、
+     * 后端 `backend/src/utils/preferential.ts` 的 PREFERENTIAL_IDENTITIES 一一对应，
+     * 否则同一条档案在两端显示不同的字。
+     *
+     * 移动端没有字典接口权限（`/audit-logs/dicts/:type` 要 dashboard:view），
+     * 所以这里内置一份与迁移 V036 相同的清单作为展示与选择口径。
+     */
+    val PREFERENTIAL_IDENTITIES: List<Pair<String, String>> = listOf(
+        "DISABLED" to "残疾军人",
+        "MARTYR_FAMILY" to "烈士遗属",
+        "MARTYR_DUTY_FAMILY" to "因公牺牲军人遗属",
+        "MARTYR_ILLNESS_FAMILY" to "病故军人遗属",
+        "DEMOBILIZED" to "在乡复员人员",
+        "RETURNED_SICK" to "带病回乡军人",
+        "COMBAT_PARTICIPANT" to "参战退役人员",
+        "RURAL_VETERAN_60" to "60周岁以上农村籍退役士兵",
+        "MARTYR_CHILD" to "部分老年烈士子女",
+    )
+
+    private val PREFERENTIAL_MAP: Map<String, String> = PREFERENTIAL_IDENTITIES.toMap()
+
+    private val MONTH_RE = Regex("^(\\d{4})-(\\d{2})$")
+
+    /** 系统内身份类别：字典码 → 中文；认不出的值原样返回（与 relation 同一原则） */
+    fun preferential(code: String?): String = passthrough(code, PREFERENTIAL_MAP)
+
+    /**
+     * 入退伍时间（后端存 `YYYY-MM`）→「1975年01月」。
+     *
+     * 原样贴 `1975-01` 在手机上容易被当成编号；空值给空串（由 InfoRow 统一显示「未登记」），
+     * 认不出的值原样返回，不抹成空白。
+     */
+    fun month(text: String?): String {
+        val v = text?.trim().orEmpty()
+        if (v.isEmpty()) return ""
+        val m = MONTH_RE.matchEntire(v) ?: return v
+        return "${m.groupValues[1]}年${m.groupValues[2]}月"
+    }
+
     /** 性别编码 → 中文。空值返回空串，未知值原样返回（与 relation 同一原则） */
     fun gender(code: String?): String = when (code?.trim()?.uppercase()) {
         "MALE" -> "男"

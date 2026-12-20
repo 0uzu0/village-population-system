@@ -62,6 +62,7 @@
 - **家庭模块**：按户浏览、看家庭成员与户主（v2.8.0）。
 - **重点人群专页**：按标签快速下钻到人（v2.8.0）；专页只显示从工作台进来的那一类，分类切换回工作台（v2.8.3）。
 - **走访记录**：人员详情页把照片、状态变更、标签变更合成一条时间线（v2.8.0）。
+- **退役与优抚**：人员详情页显示入伍时间、退伍时间（中文年月，如「1975年01月」）与系统内身份类别；新增/编辑页可填写，格式与先后顺序按后端口径校验（v2.11.0）。
 - **更新代理可配置**：APK 下载镜像地址可在「我的」里设置，默认直连 GitHub（v2.8.0）。
 
 ### 权限与审计
@@ -161,7 +162,7 @@ cp .env.example .env        # 至少改 JWT_SECRET、ADMIN_INIT_PASSWORD，按�
 > `update.sh` 会自动 `mkdir` + `chown -R 1000:1000`；手动启动请先执行：
 > `mkdir -p data uploads backups && sudo chown -R 1000:1000 data uploads backups`。
 
-> **升级**：先改 `.env` 里的 `VERSION`（如 `2.10.1`），再运行 `./scripts/update.sh`（也可直接 `./scripts/update.sh 2.10.1`）。
+> **升级**：先改 `.env` 里的 `VERSION`（如 `2.11.0`），再运行 `./scripts/update.sh`（也可直接 `./scripts/update.sh 2.11.0`）。
 > 脚本会预检配置，已有库时自动备份，已有容器时把当前版本记到 `deploy/.previous-version`，再拉取新镜像并重建 → 等待健康检查；
 > 失败按 `.previous-version` 自动回滚并报错。手动执行 `docker compose up -d` 时**必须带 `--force-recreate`**：
 > `up -d` 只按镜像 tag 名判断要不要重建，同 tag 重发或 `VERSION=latest` 时它会认为「无需变更」，
@@ -170,7 +171,7 @@ cp .env.example .env        # 至少改 JWT_SECRET、ADMIN_INIT_PASSWORD，按�
 > **从 2.8.x（三容器 + MySQL）升级到 2.9.0** 是架构升级，不能只换镜像：
 > 需先用 `./scripts/migrate-mysql-to-sqlite.sh` 把旧 MySQL 数据导入新 SQLite，并保留旧栈 compose 文件与
 > MySQL 卷以便回滚。完整步骤见 [docs/更新与回滚说明.md](docs/更新与回滚说明.md) 的 v2.9.0 一节。
-> **已经完成迁移的站点可跳过这段**，后续按普通小版本升级即可（如 2.10.0 → 2.10.1 只需备份 → `update.sh`）。
+> **已经完成迁移的站点可跳过这段**，后续按普通小版本升级即可（如 2.10.0 → 2.11.0 只需备份 → `update.sh`）。
 
 ### 运维脚本
 
@@ -197,10 +198,10 @@ cp .env.example .env        # 至少改 JWT_SECRET、ADMIN_INIT_PASSWORD，按�
 ## 测试
 
 ```bash
-cd backend  && npm test && npm run lint              # 61 个测试文件 / 758 条
+cd backend  && npm test && npm run lint              # 62 个测试文件 / 778 条
 cd backend  && npm run build && npm run smoke:app    # 108 项运行时冒烟：真实 app + SQLite（需先构建）
 cd frontend && npm test && npm run lint && npm run build   # 7 个测试文件 / 48 条 + 类型检查 + 生产构建
-cd android  && ./gradlew testDebugUnitTest           # 23 个测试类 / 223 条
+cd android  && ./gradlew testDebugUnitTest           # 24 个测试类 / 235 条
 ```
 
 `smoke:app` 会临时起真实 app 与临时 SQLite，覆盖登录/改密、各模块 GET、建档与幂等重放、家庭与标签、

@@ -70,7 +70,7 @@ deploy/
 | 变量 | 默认 / 示例 | 说明 |
 |------|-------------|------|
 | `APP_IMAGE` | `ghcr.io/0uzu0/village-population-system` | 可选；覆盖镜像仓库地址时填 |
-| `VERSION` | 如 `2.10.1` | 镜像标签（不是 git 标签 `v2.10.1`）；生产固定为具体版本，不要长期用 `latest` |
+| `VERSION` | 如 `2.11.0` | 镜像标签（不是 git 标签 `v2.11.0`）；生产固定为具体版本，不要长期用 `latest` |
 | `HTTP_PORT` | `80` | 宿主机对外端口，映射到容器 8080 |
 | `DATA_DIR_HOST` | `./data` | 宿主机数据目录，挂到 `/app/data`，存放 `village.db` |
 | `UPLOAD_DIR_HOST` | `./uploads` | 宿主机上传目录，挂到 `/app/uploads`；升级时指向原附件目录就不会丢附件 |
@@ -203,7 +203,7 @@ docker compose ps
   无需手动建库、导 SQL 或准备 MySQL。
 - **持久化**：数据库在宿主机 `DATA_DIR_HOST`（默认 `./data/village.db`）；**附件在 `UPLOAD_DIR_HOST`**
   （默认 `./uploads`）。升级镜像**不会**清空这两处。
-- **镜像版本**：生产环境请在 `.env` 中将 `VERSION` 固定为具体版本号（如 `2.10.1`），不要长期使用 `latest`。
+- **镜像版本**：生产环境请在 `.env` 中将 `VERSION` 固定为具体版本号（如 `2.11.0`），不要长期使用 `latest`。
 - **备份**：`scripts/backup.sh` 会同时备份 **SQLite 数据库与附件**，两份必须成对保存、成对恢复
   （附件的归属关系在数据库里，缺一份都会导致照片找不到主人或彻底丢失）。
   请把 `backups/` 同步到独立存储（另一台机器 / NAS / 移动硬盘）。
@@ -299,13 +299,15 @@ find uploads -name '2026-10-16-*' -exec cp {} ~/照片存档/ \;
 >
 > 2.9.1 → 2.10.0 是普通小版本：V036 只给 `person` 加三列（入伍时间/退伍时间/系统内身份类别，均可空）并写入字典 9 项（自动迁移），不改历史数据，回滚 2.9.x 兼容；已完成 2.9.0 迁移的站点直接升级即可。
 >
-> 2.10.0 → 2.10.1 是普通小版本：无迁移、无接口变化（前端 `el-link` 弃用写法、站点图标 favicon 与 `/favicon.ico` 跳转修复），直接升级即可，回滚 2.10.0 兼容。
+> 2.10.x → 2.11.0 是普通小版本：只改安卓端（人员详情页显示退役与优抚三项，新增/编辑页可填写），后端、网页端、数据库均无改动，无迁移、无接口变化，直接升级即可，回滚 2.10.x 兼容；已装的旧 APK 仍可继续用，要看到新卡片需更新 APK。
+>
+> 2.10.0 → 2.10.1 是普通小版本（历史）：无迁移、无接口变化（前端 `el-link` 弃用写法、站点图标 favicon 与 `/favicon.ico` 跳转修复），直接升级即可，回滚 2.10.0 兼容。
 
 ```bash
 cd deploy
-sed -i 's/^VERSION=.*/VERSION=2.10.1/' .env   # 目标版本写在 .env（不要带 v）
+sed -i 's/^VERSION=.*/VERSION=2.11.0/' .env   # 目标版本写在 .env（不要带 v）
 ./scripts/update.sh                          # 读 .env 的 VERSION：预检 → 自动备份 → 记录旧版本 → 拉镜像 → 重建 → 等 healthy/健康检查
-# 等价写法：./scripts/update.sh 2.10.1         # 直接传目标版本；脚本会把 .env 的 VERSION 改为该版本
+# 等价写法：./scripts/update.sh 2.11.0         # 直接传目标版本；脚本会把 .env 的 VERSION 改为该版本
 ./scripts/healthcheck.sh
 ```
 
@@ -323,7 +325,7 @@ sed -i 's/^VERSION=.*/VERSION=2.10.1/' .env   # 目标版本写在 .env（不要
 ```bash
 ./scripts/backup.sh                          # 首次部署可跳过（尚无数据库）
 sudo chown -R 1000:1000 data uploads backups # bind 目录若由 Docker 自动创建，属主是 root
-sed -i 's/^VERSION=.*/VERSION=2.10.1/' .env
+sed -i 's/^VERSION=.*/VERSION=2.11.0/' .env
 docker compose pull
 docker compose up -d --force-recreate
 ./scripts/healthcheck.sh
